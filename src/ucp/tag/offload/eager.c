@@ -285,10 +285,10 @@ ucp_proto_tag_offload_zcopy_send_func(ucp_request_t *req,
 {
     unsigned flags = 0;
 
-    if (ucs_unlikely(ucp_request_is_offloaded(req))) {
-        req->send.state.uct_comp.comp = req->task->comp;
-        flags = UCT_TAG_SCHEDULE;
-    }
+  if (ucs_unlikely(req->task->comp != NULL)) {
+      req->send.state.uct_comp.comp  = req->task->comp;
+      req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
+  }
 
     return uct_ep_tag_eager_zcopy(ucp_ep_get_fast_lane(req->send.ep,
                                                        spriv->super.lane),

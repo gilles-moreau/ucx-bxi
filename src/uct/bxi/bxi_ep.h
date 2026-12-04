@@ -145,7 +145,13 @@ ucs_status_t uct_bxi_iface_sched_comp_add(uct_iface_h       tl_iface,
                                           size_t            prev_cnt,
                                           uct_sched_comp_h *tl_next);
 
-void uct_bxi_iface_sched_comp_rm(uct_iface_h tl_iface, uct_sched_comp_h tl_comp);
+void uct_bxi_iface_sched_comp_comp(uct_iface_h      tl_iface,
+                                   uct_sched_comp_h tl_comp);
+
+void uct_bxi_iface_sched_comp_test(uct_iface_h      tl_iface,
+                                   uct_sched_comp_h tl_comp);
+void uct_bxi_iface_sched_comp_rm(uct_iface_h      tl_iface,
+                                 uct_sched_comp_h tl_comp);
 
 ucs_status_t uct_bxi_iface_tag_recv_zcopy(uct_iface_h tl_iface, uct_tag_t tag,
                                           uct_tag_t        tag_mask,

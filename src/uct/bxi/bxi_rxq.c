@@ -9,8 +9,8 @@ void uct_bxi_recv_block_deactivate(uct_bxi_recv_block_t *block)
   ucs_status_t status;
 
   if (block->flags & UCT_BXI_RECV_BLOCK_FLAG_RNDV_OFFLOADED) {
-    ucs_assert(!PtlHandleIsEqual(block->cth, PTL_CT_NONE));
-    status = uct_bxi_wrap(PtlCTCancelTriggered(block->cth));
+    ucs_assert(!PtlHandleIsEqual(block->comp.cth, PTL_CT_NONE));
+    status = uct_bxi_wrap(PtlCTCancelTriggered(block->comp.cth));
     if (status != UCS_OK) {
       ucs_warn("BXI: tried to cancel attached trig operation. block=%p", block);
     }
@@ -39,12 +39,12 @@ void uct_bxi_recv_block_release(uct_bxi_recv_block_t *block)
    * before overflow happens.
    * */
   //TODO: add a test
-  if (uct_bxi_is_overflow(block->ct_value, block->eager_limit)) {
-    status = uct_bxi_wrap(PtlCTSet(block->cth, UCT_BXI_CT_INIT));
+  if (uct_bxi_is_overflow(block->comp.ct_value, block->eager_limit)) {
+    status = uct_bxi_wrap(PtlCTSet(block->comp.cth, UCT_BXI_CT_INIT));
     if (status != UCS_OK) {
       ucs_fatal("BXI: could not reset counter.");
     }
-    block->ct_value = 0;
+    block->comp.ct_value = 0;
   }
 
   ucs_mpool_put(block);
@@ -86,15 +86,17 @@ static void uct_bxi_rxq_block_init(ucs_mpool_t *mp, void *obj, void *chunk)
   uct_bxi_rxq_t        *rxq   = ucs_container_of(mp, uct_bxi_rxq_t, mp);
   uct_bxi_recv_block_t *block = (uct_bxi_recv_block_t *)obj;
 
-  block->flags       = 0;
-  block->size        = rxq->config.blk_size;
-  block->start       = block + 1;
-  block->rxq         = rxq;
-  block->list        = rxq->list;
-  block->meh         = PTL_INVALID_HANDLE;
-  block->cth         = PTL_CT_NONE;
-  block->handler     = rxq->handler;
-  block->pending_ooo = 0;
+  block->flags         = 0;
+  block->size          = rxq->config.blk_size;
+  block->start         = block + 1;
+  block->rxq           = rxq;
+  block->list          = rxq->list;
+  block->meh           = PTL_INVALID_HANDLE;
+  block->comp.cth      = PTL_CT_NONE;
+  block->comp.ct_value = 0;
+  block->comp.mdh      = PTL_INVALID_HANDLE;
+  block->handler       = rxq->handler;
+  block->pending_ooo   = 0;
 }
 
 static void uct_bxi_rxq_block_cleanup(ucs_mpool_t *mp, void *obj)

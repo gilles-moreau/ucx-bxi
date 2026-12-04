@@ -216,6 +216,12 @@ typedef ucs_status_t (*uct_iface_sched_comp_add_func_t)(uct_iface_h iface,
                                                         size_t prev_cnt,
                                                         uct_sched_comp_h *next_p);
 
+typedef void (*uct_iface_sched_comp_comp_func_t)(uct_iface_h iface,
+                                                 uct_sched_comp_h comp);
+
+typedef void (*uct_iface_sched_comp_test_func_t)(uct_iface_h iface,
+                                                 uct_sched_comp_h comp);
+
 typedef void (*uct_iface_sched_comp_rm_func_t)(uct_iface_h iface,
                                                uct_sched_comp_h comp);
 
@@ -361,6 +367,8 @@ typedef struct uct_iface_ops {
 
     /* interface - scheduling operations */
     uct_iface_sched_comp_add_func_t     iface_sched_comp_add;
+    uct_iface_sched_comp_comp_func_t    iface_sched_comp_comp;
+    uct_iface_sched_comp_test_func_t    iface_sched_comp_test;
     uct_iface_sched_comp_rm_func_t      iface_sched_comp_rm;
 
     /* endpoint - pending queue */

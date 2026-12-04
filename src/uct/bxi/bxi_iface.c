@@ -1144,6 +1144,8 @@ static uct_iface_ops_t uct_bxi_iface_tl_ops = {
         .iface_tag_recv_zcopy     = uct_bxi_iface_tag_recv_zcopy,
         .iface_tag_recv_cancel    = uct_bxi_iface_tag_recv_cancel,
         .iface_sched_comp_add     = uct_bxi_iface_sched_comp_add,
+        .iface_sched_comp_comp    = uct_bxi_iface_sched_comp_comp,
+        .iface_sched_comp_test    = uct_bxi_iface_sched_comp_test,
         .iface_sched_comp_rm      = uct_bxi_iface_sched_comp_rm,
 };
 

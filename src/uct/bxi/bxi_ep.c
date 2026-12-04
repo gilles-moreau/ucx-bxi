@@ -729,6 +729,7 @@ ucs_status_t uct_bxi_ep_atomicv_post(uct_ep_h tl_ep, unsigned opcode,
   uct_bxi_rkey_t       *rkey = (uct_bxi_rkey_t *)uct_rkey;
   uct_bxi_mem_t        *mem  = (uct_bxi_mem_t *)iov->memh;
   uct_bxi_iface_send_op_t *op;
+  ptl_ct_event_t           ct_value;
 
   UCT_BXI_CHECK_EP(ep);
   UCT_BXI_CHECK_IFACE_RES(iface, ep);
@@ -746,11 +747,14 @@ ucs_status_t uct_bxi_ep_atomicv_post(uct_ep_h tl_ep, unsigned opcode,
   op->atomic.buffer      = uct_bxi_resolve_laddr(iov->buffer, mem);
   op->atomic.remote_addr = uct_bxi_resolve_raddr(remote_addr, rkey);
 
-  if (ucs_unlikely(flags & UCT_TAG_SCHEDULE)) {
+  if (ucs_unlikely(comp->flags & UCT_TAG_SCHEDULE)) {
+    uct_bxi_wrap(PtlCTGet(sc->cth, &ct_value));
+    ucs_debug("BXI: ct value=%ld", ct_value.success);
     status = uct_bxi_wrap(PtlTriggeredAtomic(
             sc->mdh, (uint64_t)op->atomic.buffer, op->length, PTL_ACK_REQ,
             ep->dev_addr.pid, ep->iface_addr.rma, 0, op->atomic.remote_addr, op,
             0, op->atomic.op_code, op->atomic.dt, sc->cth, sc->ct_value));
+    sc->super.flags |= UCT_TAG_COMP_ARMED;
     sc->ct_value++;
   } else {
     status = uct_bxi_wrap(PtlAtomic(

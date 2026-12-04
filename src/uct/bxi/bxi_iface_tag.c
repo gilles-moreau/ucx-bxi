@@ -1,5 +1,3 @@
-#include "bxi_iface.h"
-
 #include "bxi_ep.h"
 
 // Block handlers
@@ -100,7 +98,6 @@ ucs_status_t uct_bxi_iface_block_handle_tag_exp(uct_bxi_iface_t      *iface,
                                                 uct_bxi_recv_block_t *block,
                                                 uct_bxi_conn_ooo_t   *ooo)
 {
-  ucs_status_t     status = UCS_OK;
   ptl_match_bits_t tag;
 
   /* Receive block has been consumed, notify UCP layer so it can remove 
@@ -109,17 +106,14 @@ ucs_status_t uct_bxi_iface_block_handle_tag_exp(uct_bxi_iface_t      *iface,
   block->ctx->tag_consumed_cb(block->ctx);
   uct_bxi_iface_tag_del_from_hash(iface, block->start);
 
-  if (block->flags & UCT_BXI_RECV_BLOCK_FLAG_COUNTER_ENABLED) {
-    uct_bxi_recv_block_update_cnt(block);
-  }
+  /* Save stag and send size for rndv completion, see 
+   * uct_bxi_recv_rndv_tag_handler. */
+  block->send_size = UCT_BXI_TAG_LENGTH_GET(ooo->hdr_data);
+  block->sproto    = UCT_BXI_TAG_ID_GET(ooo->hdr_data);
+  block->stag      = ooo->match_bits;
 
   /* Now, perform protocol specific actions. */
   if (uct_bxi_iface_is_rndv_hw(iface, ooo)) {
-
-    /* Save stag and send size for rndv completion, see 
-     * uct_bxi_recv_rndv_tag_handler. */
-    block->send_size = UCT_BXI_TAG_LENGTH_GET(ooo->hdr_data);
-    block->stag      = ooo->match_bits;
 
     /* If rndv was not offloaded, then it must be handled in sw. */
     //NOTE: It has been kept to preserve compatibility with UCX testsuite.
@@ -135,42 +129,24 @@ ucs_status_t uct_bxi_iface_block_handle_tag_exp(uct_bxi_iface_t      *iface,
       uct_bxi_rndv_inc_recv_cnt(iface, conn);
     }
 
-    /* Call operation completion to decrement comp counter, release the 
-     * block and complete recv in case REPLY event has been processed. */
-    uct_bxi_iface_completion_op(block->op);
   } else {
-
-    if (uct_bxi_iface_is_rndv_sw(ooo->hdr_data)) {
-      /* UCP will proceed with a normal software rendez-vous protocol. UCP 
-       * requires original address, in case of GPU memory it differs from 
-       * ev->start since we use the mapped by gdrcopy. */
-      block->ctx->rndv_cb(block->ctx, ooo->match_bits, block->orig,
-                          ooo->mlength, UCS_OK, 0);
-
-    } else {
-      status = ooo->mlength < ooo->rlength ? UCS_ERR_MESSAGE_TRUNCATED : UCS_OK;
-      /* Eager expected message completion. */
-      block->ctx->completed_cb(block->ctx, ooo->match_bits, 0, ooo->mlength,
-                               NULL, status);
-    }
-
     /* In case of offloaded rendez-vous, a GET operation has been 
-       * attached. Remove all triggered operations attached to this ME. */
+     * attached. Remove all triggered operations attached to this ME. */
     if (block->flags & UCT_BXI_RECV_BLOCK_FLAG_RNDV_OFFLOADED) {
       ucs_assert(block->op->ep != NULL);
-      uct_bxi_recv_block_cancel_triggered(block);
       uct_bxi_rndv_dec_recv_cnt(iface, block->op->ep->conn);
+    } 
 
-      /* Mark operation as completed to avoid multiple tag completions. */
-      block->op->flags |= UCT_BXI_IFACE_SEND_OP_FLAG_COMPLETED;
-      uct_bxi_iface_completion_op(block->op);
-    } else {
-      /* No other event is expected so operation can be released. */
-      uct_bxi_iface_release_op(block->op);
+    if (!(block->flags & UCT_BXI_RECV_BLOCK_FLAG_LATE_COPY)) {
+      /* There will be no other event for completion, so decrement 
+       * completion counter manually so it can be completed. */
+      block->op->comp.comp--;
     }
-
-    uct_bxi_recv_block_release(block);
   }
+
+  /* Call operation completion to decrement comp counter, release the 
+   * block and complete recv in case REPLY event has been processed. */
+  uct_bxi_iface_completion_op(block->op);
 
   return UCS_OK;
 }
@@ -195,8 +171,9 @@ static void uct_bxi_iface_recv_block_init(ucs_mpool_t *mp, void *obj,
   block->eager_limit = iface->config.tm.eager_limit;
 
   /* Initialize the byte counter for rendez-vous offload or scheduling. */
-  block->ct_value = 0;
-  status = uct_bxi_wrap(PtlCTAlloc(uct_bxi_iface_md(iface)->nih, &block->cth));
+  block->comp.ct_value = 0;
+  status               = uct_bxi_wrap(
+          PtlCTAlloc(uct_bxi_iface_md(iface)->nih, &block->comp.cth));
   if (status != UCS_OK) {
     ucs_fatal("BXI: could not allocate counter.");
   }
@@ -206,10 +183,10 @@ static void uct_bxi_iface_recv_block_init(ucs_mpool_t *mp, void *obj,
   md.length    = PTL_SIZE_MAX;
   md.options   = PTL_MD_EVENT_CT_REPLY | PTL_MD_EVENT_SEND_DISABLE;
   md.start     = 0;
-  md.ct_handle = block->cth;
+  md.ct_handle = block->comp.cth;
 
   status = uct_bxi_wrap(
-          PtlMDBind(uct_bxi_iface_md(iface)->nih, &md, &block->mdh));
+          PtlMDBind(uct_bxi_iface_md(iface)->nih, &md, &block->comp.mdh));
   if (status != UCS_OK) {
     ucs_fatal("BXI: could not bind MD.");
   }
@@ -220,17 +197,17 @@ static void uct_bxi_iface_recv_block_cleanup(ucs_mpool_t *mp, void *obj)
   uct_bxi_recv_block_t *block = obj;
   ptl_ct_event_t        ct_value;
 
-  uct_bxi_wrap(PtlCTGet(block->cth, &ct_value));
-  if (ct_value.success != block->ct_value) {
+  uct_bxi_wrap(PtlCTGet(block->comp.cth, &ct_value));
+  if (ct_value.success != block->comp.ct_value) {
     ucs_error("BXI: error tracking ct value. exp=%lu, val=%lu",
-              ct_value.success, block->ct_value);
+              ct_value.success, block->comp.ct_value);
   }
 
-  ucs_assert(!PtlHandleIsEqual(block->cth, PTL_INVALID_HANDLE));
-  uct_bxi_wrap(PtlCTFree(block->cth));
+  ucs_assert(!PtlHandleIsEqual(block->comp.cth, PTL_INVALID_HANDLE));
+  uct_bxi_wrap(PtlCTFree(block->comp.cth));
 
-  ucs_assert(!PtlHandleIsEqual(block->cth, PTL_INVALID_HANDLE));
-  uct_bxi_wrap(PtlMDRelease(block->mdh));
+  ucs_assert(!PtlHandleIsEqual(block->comp.cth, PTL_INVALID_HANDLE));
+  uct_bxi_wrap(PtlMDRelease(block->comp.mdh));
 }
 
 static ucs_mpool_ops_t uct_bxi_recv_block_mpool_ops = {
@@ -238,59 +215,6 @@ static ucs_mpool_ops_t uct_bxi_recv_block_mpool_ops = {
         .chunk_release = ucs_mpool_chunk_free,
         .obj_init      = uct_bxi_iface_recv_block_init,
         .obj_cleanup   = uct_bxi_iface_recv_block_cleanup,
-        .obj_str       = NULL};
-
-static void uct_bxi_iface_send_block_init(ucs_mpool_t *mp, void *obj,
-                                          void *chunk)
-{
-  uct_bxi_iface_t *iface =
-          ucs_container_of(mp, uct_bxi_iface_t, tm.send_block_mp);
-  ucs_status_t          status;
-  uct_bxi_send_block_t *block = obj;
-  ptl_md_t              md;
-
-  block->ct_value = 0;
-  status = uct_bxi_wrap(PtlCTAlloc(uct_bxi_iface_md(iface)->nih, &block->cth));
-  if (status != UCS_OK) {
-    ucs_fatal("BXI: send could not allocate counter.");
-  }
-
-  md.eq_handle = iface->tx.eqh;
-  md.length    = PTL_SIZE_MAX;
-  md.options   = PTL_MD_EVENT_CT_REPLY | PTL_MD_EVENT_SEND_DISABLE;
-  md.start     = 0;
-  md.ct_handle = block->cth;
-
-  status = uct_bxi_wrap(
-          PtlMDBind(uct_bxi_iface_md(iface)->nih, &md, &block->mdh));
-  if (status != UCS_OK) {
-    ucs_fatal("BXI: could not bind MD.");
-  }
-}
-
-static void uct_bxi_iface_send_block_cleanup(ucs_mpool_t *mp, void *obj)
-{
-  uct_bxi_recv_block_t *block = obj;
-  ptl_ct_event_t        ct_value;
-
-  uct_bxi_wrap(PtlCTGet(block->cth, &ct_value));
-  if (ct_value.success != block->ct_value) {
-    ucs_error("BXI: error tracking ct value. exp=%lu, val=%lu",
-              ct_value.success, block->ct_value);
-  }
-
-  ucs_assert(!PtlHandleIsEqual(block->cth, PTL_INVALID_HANDLE));
-  uct_bxi_wrap(PtlCTFree(block->cth));
-
-  ucs_assert(!PtlHandleIsEqual(block->cth, PTL_INVALID_HANDLE));
-  uct_bxi_wrap(PtlMDRelease(block->mdh));
-}
-
-static ucs_mpool_ops_t uct_bxi_send_block_mpool_ops = {
-        .chunk_alloc   = ucs_mpool_chunk_malloc,
-        .chunk_release = ucs_mpool_chunk_free,
-        .obj_init      = uct_bxi_iface_send_block_init,
-        .obj_cleanup   = uct_bxi_iface_send_block_cleanup,
         .obj_str       = NULL};
 
 static void uct_bxi_iface_sched_comp_init(ucs_mpool_t *mp, void *obj,
@@ -315,8 +239,8 @@ static void uct_bxi_iface_sched_comp_init(ucs_mpool_t *mp, void *obj,
   md.start     = 0;
   md.ct_handle = comp->cth;
 
-  status =
-          uct_bxi_wrap(PtlMDBind(uct_bxi_iface_md(iface)->nih, &md, &comp->mdh));
+  status = uct_bxi_wrap(
+          PtlMDBind(uct_bxi_iface_md(iface)->nih, &md, &comp->mdh));
   if (status != UCS_OK) {
     ucs_fatal("BXI: could not bind MD.");
   }
@@ -365,7 +289,7 @@ ucs_status_t uct_bxi_iface_tag_init(uct_bxi_iface_t              *iface,
 
   /* First, initialize interface configuration. */
   iface->config.tm.max_tags  = config->tm.list_size;
-  iface->config.tm.max_comp   = config->tm.max_comp;
+  iface->config.tm.max_comp  = config->tm.max_comp;
   iface->config.tm.max_zcopy = config->seg_size;
   iface->config.tm.max_hdr   = UCT_BXI_RNDV_MAX_HDR_LENGTH;
   //FIXME: reset to make payload up to 8192
@@ -403,6 +327,7 @@ ucs_status_t uct_bxi_iface_tag_init(uct_bxi_iface_t              *iface,
    * |          |                    |         |
    * +-----------------------------------------+
    */
+  //TODO: remove since not used anymore
   iface->tm.rndv_hdr_offset =
           iface->config.tm.eager_limit -
           (sizeof(uct_bxi_hdr_rndv_t) + iface->config.tm.max_hdr);
@@ -429,32 +354,17 @@ ucs_status_t uct_bxi_iface_tag_init(uct_bxi_iface_t              *iface,
   /* Pool of receive blocks for receiving expected messages. */
   ucs_mpool_params_reset(&mp_param);
   mp_param.max_chunk_size =
-          iface->config.tm.max_tags * sizeof(uct_bxi_recv_block_t);
+          iface->config.tm.max_tags *
+          (sizeof(uct_bxi_recv_block_t) + iface->config.seg_size);
   mp_param.elems_per_chunk = mp_param.max_elems =
           ucs_min(uct_bxi_iface_md(iface)->config.limits.max_entries,
                   iface->config.tm.max_tags);
-  mp_param.elem_size   = sizeof(uct_bxi_recv_block_t);
+  mp_param.elem_size   = sizeof(uct_bxi_recv_block_t) + iface->config.seg_size;
   mp_param.alignment   = UCS_SYS_CACHE_LINE_SIZE;
   mp_param.ops         = &uct_bxi_recv_block_mpool_ops;
   mp_param.name        = "tag-recv-block";
   mp_param.grow_factor = 1;
   status               = ucs_mpool_init(&mp_param, &iface->tm.recv_block_mp);
-  if (status != UCS_OK) {
-    goto err_release_rxq;
-  }
-
-  ucs_mpool_params_reset(&mp_param);
-  mp_param.max_chunk_size =
-          iface->config.tm.max_tags * sizeof(uct_bxi_send_block_t);
-  mp_param.elems_per_chunk = mp_param.max_elems =
-          ucs_min(uct_bxi_iface_md(iface)->config.limits.max_entries,
-                  iface->config.tm.max_tags);
-  mp_param.elem_size   = sizeof(uct_bxi_send_block_t);
-  mp_param.alignment   = UCS_SYS_CACHE_LINE_SIZE;
-  mp_param.ops         = &uct_bxi_send_block_mpool_ops;
-  mp_param.name        = "tag-send-block";
-  mp_param.grow_factor = 1;
-  status               = ucs_mpool_init(&mp_param, &iface->tm.send_block_mp);
   if (status != UCS_OK) {
     goto err_release_rxq;
   }

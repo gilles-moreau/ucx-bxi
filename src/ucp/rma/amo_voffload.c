@@ -32,6 +32,11 @@ ucp_proto_amo_vec_progress(uct_pending_req_t *self)
   uct_rkey_t                     tl_rkey;
   uct_iov_t                      iov[1];
 
+  if (ucs_unlikely(req->task->comp != NULL)) {
+      req->send.state.uct_comp.comp  = req->task->comp;
+      req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
+  }
+
   req->send.lane = spriv->super.lane;
   uct_ep         = ucp_ep_get_fast_lane(ep, req->send.lane);
   tl_rkey = ucp_rkey_get_tl_rkey(req->send.amo.rkey, spriv->super.rkey_index);
@@ -48,6 +53,15 @@ ucp_proto_amo_vec_progress(uct_pending_req_t *self)
   ucp_datatype_iter_next_iov(&req->send.state.dt_iter, SIZE_MAX,
                              spriv->super.md_index,
                              UCS_BIT(UCP_DATATYPE_CONTIG), &next_iter, iov, 1);
+
+  ucs_debug("amo src[0]=%d, src[1]=%d, src[2]=%d",
+            ((uint32_t *)req->send.state.dt_iter.type.contig.buffer)[0],
+            ((uint32_t *)req->send.state.dt_iter.type.contig.buffer)[1],
+            ((uint32_t *)req->send.state.dt_iter.type.contig.buffer)[2]);
+  ucs_debug("amo dst[0]=%d, dst[1]=%d, dst[2]=%d",
+            ((uint32_t *)remote_addr)[0],
+            ((uint32_t *)remote_addr)[1],
+            ((uint32_t *)remote_addr)[2]);
 
   status = uct_ep_atomicv_post(uct_ep, op, req->send.amo.uct_type, iov, 1,
                                remote_addr, tl_rkey, 0,
@@ -86,6 +100,7 @@ static void ucp_proto_amo_vec_probe(const ucp_proto_init_params_t *init_params)
           .super.memtype_op   = UCT_EP_OP_GET_SHORT,
           .super.flags        = UCP_PROTO_COMMON_INIT_FLAG_REMOTE_ACCESS |
                          UCP_PROTO_COMMON_INIT_FLAG_RECV_ZCOPY |
+                         UCP_PROTO_COMMON_INIT_FLAG_OP_OFFLOAD |
                          UCP_PROTO_COMMON_INIT_FLAG_SINGLE_FRAG,
           .super.exclude_map  = 0,
           .super.reg_mem_info = ucp_mem_info_unknown,

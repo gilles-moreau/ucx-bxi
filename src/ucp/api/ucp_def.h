@@ -284,7 +284,7 @@ typedef uint64_t                         ucp_datatype_t;
  * UCP scheduler is a communication context to create dependencies between
  * operations.
  */
-typedef struct ucp_sched       *ucp_sched_h;
+typedef struct ucp_sched                *ucp_sched_h;
 
 
 /**

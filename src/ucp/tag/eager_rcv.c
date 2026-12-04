@@ -55,8 +55,8 @@ ucp_eager_offload_handler(void *arg, void *data, size_t length,
 
     req = ucp_tag_exp_search(&worker->tm, recv_tag);
     if (req != NULL) {
-        ucp_eager_common_matched(worker, req, data, length, recv_tag, flags);
         req->recv.tag.info.length = length;
+        ucp_eager_common_matched(worker, req, data, length, recv_tag, flags);
         status = ucp_request_recv_data_unpack(req, data, length, 0, 0, 1);
         ucp_request_complete_tag_recv(req, status);
         status = UCS_OK;

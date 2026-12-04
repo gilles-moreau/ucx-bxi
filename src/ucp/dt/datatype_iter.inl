@@ -11,6 +11,7 @@
 #include "datatype_iter.h"
 #include "dt.inl"
 
+#include <ucp/sched/ucp_sched.inl>
 #include <ucp/core/ucp_context.h>
 #include <ucp/core/ucp_worker.h>
 #include <ucp/core/ucp_mm.inl>
@@ -161,6 +162,7 @@ static UCS_F_ALWAYS_INLINE ucs_status_t ucp_datatype_iter_init_unpack(
     ucp_datatype_t datatype;
     size_t length;
 
+    dt_iter->task   = NULL;
     dt_iter->offset = 0;
 
     if (!(param->op_attr_mask & UCP_OP_ATTR_FIELD_DATATYPE)) {
@@ -232,6 +234,9 @@ ucp_datatype_iter_move(ucp_datatype_iter_t *dst_iter,
 
     /* Invalidate source iterator */
     src_iter->dt_class = UCP_DATATYPE_CLASS_MASK;
+
+    /* Pass on scheduling task */
+    dst_iter->task = src_iter->task;
 }
 
 static UCS_F_ALWAYS_INLINE void

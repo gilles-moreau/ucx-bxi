@@ -1,24 +1,22 @@
 #include "ucp_sched.h"
-#include "ucp_sched.inl"
-
-#include <ucp/tag/tag_match.inl>
 
 #include <ucp/core/ucp_request.inl>
+#include <ucp/dt/datatype_iter.inl>
+#include <ucp/tag/tag_match.inl>
+#include <ucs/datastruct/mpool.inl>
+
 #include <ucp/core/ucp_worker.h>
 #include <ucs/datastruct/khash.h>
-#include <ucs/datastruct/mpool.inl>
 
 #define UCP_SCHED_INITIAL_TASKS   32
 #define UCP_SCHED_INITIAL_EDGES   128
+#define UCP_SCHED_INITIAL_UNPACK  32
 #define UCP_SCHED_MAX_DEPS        16
 #define UCP_SCHED_PROGRESS_BUDGET 32
 
 static const char *ucp_sched_type_to_str[UCP_SCHED_TASK_TYPE_LAST] = {
         [UCP_SCHED_TASK_TYPE_SEND] = "send",
-        [UCP_SCHED_TASK_TYPE_RECV] = "recv",
-        [UCP_SCHED_TASK_TYPE_PUT]  = "put",
-        [UCP_SCHED_TASK_TYPE_GET]  = "get",
-        [UCP_SCHED_TASK_TYPE_AMO]  = "amo"};
+        [UCP_SCHED_TASK_TYPE_RECV] = "recv"};
 
 static ucs_mpool_ops_t ucp_sched_mpool_ops = {
         .chunk_alloc   = ucs_mpool_chunk_malloc,
@@ -45,14 +43,23 @@ static ucs_status_t ucp_sched_mpool_init(ucs_mpool_t *mp, size_t elem_size,
   return ucs_mpool_init(&params, mp);
 }
 
-static ucp_sched_task_t *ucp_sched_task_alloc(ucp_sched_h sched)
+static ucs_status_t ucp_sched_task_alloc(ucp_sched_h        sched,
+                                         ucp_sched_task_t **task_p)
 {
-  ucp_sched_task_t *task = ucs_mpool_get_inline(&sched->task_mp);
+  ucs_status_t      status = UCS_OK;
+  ucp_sched_task_t *task;
 
-  if (task != NULL) {
-    ++sched->count;
+  task = ucs_mpool_get_inline(&sched->task_mp);
+  if (task == NULL) {
+    status = UCS_ERR_NO_MEMORY;
+    goto err;
   }
-  return task;
+
+  ++sched->count;
+
+  *task_p = task;
+err:
+  return status;
 }
 
 /* Used only before publishing the task in the schedule. */
@@ -115,87 +122,138 @@ static ucs_status_t ucp_sched_edge_add(ucp_sched_h       sched,
   return UCS_OK;
 }
 
-static UCS_F_ALWAYS_INLINE int
-ucp_sched_task_has_dependencies(ucp_sched_task_t *task)
-{
-  return task->num_deps > 0;
-}
-
-static ucs_status_ptr_t ucp_sched_task_send_progress(ucp_sched_task_t *task)
+static ucs_status_t ucp_sched_task_send_progress(ucp_sched_task_t *task)
 {
   ucp_request_send(task->req);
-  return UCS_STATUS_PTR(UCS_OK);
+  return UCS_OK;
 }
 
 static ucp_sched_task_ops_t send_ops = {.progress =
                                                 ucp_sched_task_send_progress};
 
-static ucs_status_ptr_t
-ucp_sched_task_recv_offload_progress(ucp_sched_task_t *task)
+static ucs_status_t ucp_sched_task_recv_progress(ucp_sched_task_t *task)
 {
-  ucp_recv_desc_t *rdesc;
+  ucs_status_t        status = UCS_OK;
+  ucp_request_t      *req    = task->req;
+  ucp_sched_unpack_t *unpack;
 
-  if (task->flags & UCP_SCHED_TASK_FLAG_OFFLOADED) {
-    if (ucp_sched_task_has_dependencies(task)) {
+  while (!ucs_list_is_empty(&task->unpacks)) {
+    unpack = ucs_list_extract_head(&task->unpacks, ucp_sched_unpack_t, elem);
 
-      task->recv.proxy_req = ucs_mpool_get_inline(&task->sched->proxy_req_mp);
-      if (UCS_PTR_IS_ERR(task->recv.proxy_req)) {
-        return UCS_STATUS_PTR(task->recv.proxy_req);
-      }
+    status = ucp_datatype_iter_unpack(&req->recv.dt_iter, task->sched->worker,
+                                      unpack->rdesc->length, unpack->offset,
+                                      unpack->rdesc + 1);
+
+    ucs_debug("src[0]=%d, src[1]=%d, src[2]=%d",
+              ((uint32_t *)req->recv.dt_iter.type.contig.buffer)[0],
+              ((uint32_t *)req->recv.dt_iter.type.contig.buffer)[1],
+              ((uint32_t *)req->recv.dt_iter.type.contig.buffer)[2]);
+
+    if (unpack->last || (status != UCS_OK)) {
+      ucp_datatype_iter_cleanup(&req->recv.dt_iter, 0, UCP_DT_MASK_ALL);
+
+      req->flags &= ~UCP_REQUEST_FLAG_SCHED_COMPLETION;
+      ucp_request_complete_tag_recv(req, status);
     }
 
-  } else if (ucp_sched_task_has_dependencies(task)) {
-
-    rdesc = ucp_tag_unexp_search(&task->sched->worker->tm, task->recv.tag,
-                                 task->recv.tag_mask, 1, "recv_nbx");
-    return ucp_tag_recv_common(task->sched->worker, task->recv.buffer,
-                               task->recv.count, task->recv.tag,
-                               task->recv.tag_mask, task->req, rdesc,
-                               &task->recv.param, "recv_nbx");
+    ucp_recv_desc_release(unpack->rdesc);
   }
 
-  return UCS_STATUS_PTR(UCS_OK);
+  if (task->rndv) {
+    ucp_request_send(req);
+  }
+
+  return status;
 }
 
-static ucp_sched_task_ops_t recv_ops = {
-        .progress = ucp_sched_task_recv_offload_progress};
-
-ucs_status_t ucp_sched_task_init(ucp_sched_t *sched, ucp_request_t *req,
-                                 ucp_sched_task_type_t type, void *in,
-                                 void *out, size_t size, ucp_ep_h ep,
-                                 ucp_sched_task_t **task_p)
+void ucp_sched_task_swap_req(ucp_sched_task_t *task, ucp_request_t *old,
+                             ucp_request_t *new)
 {
-  ucp_sched_task_t *task;
+  task->req = new;
+  new->task = task;
+}
 
-  ucs_assert(sched != NULL);
+void ucp_sched_task_rndv_add(ucp_sched_task_t *task)
+{
+  task->rndv = 1;
+}
 
-  task = ucp_sched_task_alloc(sched);
-  if (task == NULL) {
+//TODO: implementation of offloaded unpack:
+//      copy to late buffer provided by tag_recv_zcopy + trigger manually the 
+//      already offloaded get. But is it necessary?
+//      For now, leave it non offloaded.
+ucs_status_t ucp_sched_task_unpack_add(ucp_sched_task_t *task, const void *data,
+                                       size_t length, size_t offset, int dereg,
+                                       int last)
+{
+  ucs_status_t        status = UCS_OK;
+  ucp_worker_t       *worker = task->sched->worker;
+  ucp_sched_unpack_t *unpack;
+
+  unpack = ucs_mpool_get_inline(&task->sched->unpack_mp);
+  if (unpack == NULL) {
     return UCS_ERR_NO_MEMORY;
   }
 
-  task->flags = 0;
-  task->type  = type;
-  task->in    = in;
-  task->out   = out;
-  task->size  = size;
-  task->ep    = ep;
-  task->sched = sched;
-  task->req   = req;
+  status = ucp_recv_desc_init(worker, (void *)data, length, 0, 0, 0, 0, 0, 1,
+                              "sched-desc", &unpack->rdesc);
+  if (status != UCS_OK) {
+    return status;
+  }
 
+  ucs_debug("src[0]=%d, src[1]=%d, src[2]=%d", ((uint32_t *)data)[0],
+            ((uint32_t *)data)[1], ((uint32_t *)data)[2]);
+
+  unpack->last   = last;
+  unpack->offset = offset;
+  unpack->dereg  = dereg;
+
+  ucs_list_add_tail(&task->unpacks, &unpack->elem);
+
+  /* Scheduler takes ownership of request completion */
+  task->req->flags |= UCP_REQUEST_FLAG_SCHED_COMPLETION;
+
+  return status;
+}
+
+static ucp_sched_task_ops_t recv_ops = {.progress =
+                                                ucp_sched_task_recv_progress};
+
+ucs_status_t ucp_sched_task_create(ucp_sched_t *sched, ucp_request_t *req,
+                                   ucp_sched_task_type_t type, void *in,
+                                   void *out, size_t size, ucp_ep_h ep,
+                                   ucp_sched_task_t **task_p)
+{
+  ucs_status_t      status;
+  ucp_sched_task_t *task;
+
+  status = ucp_sched_task_alloc(sched, &task);
+  if (status != UCS_OK) {
+    return status;
+  }
+
+  task->sched          = sched;
   task->num_deps       = 0;
   task->remaining_deps = 0;
   ucs_list_head_init(&task->predecessors);
   ucs_list_head_init(&task->successors);
+
+  task->req_status = UCS_INPROGRESS;
+  task->flags      = 0;
+  task->type       = type;
+  task->in         = in;
+  task->out        = out;
+  task->size       = size;
+  task->ep         = ep;
+  task->req        = req;
+  task->rndv       = 0;
+  ucs_list_head_init(&task->unpacks);
 
   switch (type) {
   case UCP_SCHED_TASK_TYPE_RECV:
     task->ops = recv_ops;
     break;
   case UCP_SCHED_TASK_TYPE_SEND:
-  case UCP_SCHED_TASK_TYPE_PUT:
-  case UCP_SCHED_TASK_TYPE_GET:
-  case UCP_SCHED_TASK_TYPE_AMO:
     task->ops = send_ops;
     break;
   case UCP_SCHED_TASK_TYPE_LAST:
@@ -204,7 +262,7 @@ ucs_status_t ucp_sched_task_init(ucp_sched_t *sched, ucp_request_t *req,
 
   *task_p = task;
 
-  return UCS_OK;
+  return status;
 }
 
 static UCS_F_ALWAYS_INLINE int ucp_sched_check_overlap(const void *a_buf,
@@ -233,11 +291,26 @@ static int ucp_sched_depends_on(const ucp_sched_task_t *task,
       return 1;
     }
   } else {
+    /* Input buffer overlaps with output buffer. Typically, recv -> send. */
     if (ucp_sched_check_overlap(task->in, task->size, prev->out, prev->size)) {
       return 1;
     }
 
-    if ((task->type == UCP_SCHED_TASK_TYPE_SEND) &&
+    /* Output buffer overlaps with input buffer. Typically, send -> amo. Reduction 
+     * cannot overwrite input buffer of send operation before it completed. */
+    if (ucp_sched_check_overlap(task->out, task->size, prev->in, prev->size)) {
+      return 1;
+    }
+
+    /* Output buffer overlaps with output buffer. Typically, recv -> atomic 
+     * during reduction. Then operation is local. */
+    if (prev->type == UCP_SCHED_TASK_TYPE_RECV &&
+        ucp_sched_check_overlap(task->out, task->size, prev->out, prev->size)) {
+      return 1;
+    }
+
+    if (!(ucp_ep_config(task->ep)->key.flags & UCP_EP_CONFIG_KEY_FLAG_SELF) &&
+        (task->type == UCP_SCHED_TASK_TYPE_SEND) &&
         (prev->type == UCP_SCHED_TASK_TYPE_SEND) && (task->ep == prev->ep)) {
       return 1;
     }
@@ -262,7 +335,7 @@ static ucs_status_t ucp_sched_comp_add(ucp_sched_t      *sched,
   }
 
   prev_cnt = 0;
-  ucs_list_for_each (edge, &task->predecessors, from_link) {
+  ucs_list_for_each (edge, &task->predecessors, to_link) {
     prevs[prev_cnt] = edge->from->comp;
     prev_cnt++;
   }
@@ -276,23 +349,42 @@ static ucs_status_t ucp_sched_comp_add(ucp_sched_t      *sched,
   return status;
 }
 
+void ucp_sched_task_arm_comp(ucp_sched_task_t *task)
+{
+  if ((task->flags & UCP_SCHED_TASK_FLAG_OFFLOADED) &&
+      !(task->comp->flags & UCT_TAG_COMP_ARMED)) {
+    uct_iface_sched_comp_comp(task->sched->worker->tm.offload.iface->iface,
+                              task->comp);
+  }
+  return;
+}
+
 ucs_status_t ucp_sched_task_schedule(ucp_sched_task_t *task)
 {
   ucs_status_t      status;
-  ucp_sched_t      *sched = task->sched;
+  ucp_sched_t      *sched;
   ucp_sched_task_t *prev;
 
-  ucs_assert(task != NULL);
+  if (task == NULL) {
+    return UCS_OK;
+  }
 
-  ucs_trace("SCHED: scheduling task %p type %s", task,
-            ucp_sched_type_to_str[task->type]);
+  sched = task->sched;
+
+  ucs_trace("SCHED: scheduling task %p type %s region in %p..%p region out "
+            "%p..%p",
+            task, ucp_sched_type_to_str[task->type], task->in,
+            UCS_PTR_BYTE_OFFSET(task->in, task->size), task->out,
+            UCS_PTR_BYTE_OFFSET(task->out, task->size));
   ucs_list_for_each (prev, &sched->schedule, elem) {
     if (!ucp_sched_depends_on(task, prev)) {
       continue;
     }
 
-    ucs_trace("SCHED:\tdepends on. task=%p, type=%s, region %p..%p", prev,
-              ucp_sched_type_to_str[prev->type], prev->out,
+    ucs_trace("SCHED:\tdepends on. task=%p, type=%s, region in %p..%p, region "
+              "out %p..%p",
+              prev, ucp_sched_type_to_str[prev->type], prev->in,
+              UCS_PTR_BYTE_OFFSET(prev->in, prev->size), prev->out,
               UCS_PTR_BYTE_OFFSET(prev->out, prev->size));
 
     status = ucp_sched_edge_add(sched, prev, task);
@@ -362,24 +454,26 @@ static void ucp_sched_destroy(ucp_sched_t *sched)
   ucs_mpool_put(sched);
 }
 
-//static void ucp_sched_show_remaining(ucp_sched_t *sched)
-//{
-//  ucp_sched_task_t *task;
-//
-//  ucs_list_for_each (task, &sched->schedule, elem) {
-//    if (!(task->flags & UCP_SCHED_TASK_FLAG_COMPLETED)) {
-//      ucs_trace("SCHED: sched %p task %p type %s not completed.", sched, task,
-//                ucp_sched_type_to_str[task->type]);
-//    }
-//  }
-//}
+static void ucp_sched_show_remaining(ucp_sched_t *sched)
+{
+  ucp_sched_task_t *task;
+
+  ucs_list_for_each (task, &sched->schedule, elem) {
+    if (!(task->flags & UCP_SCHED_TASK_FLAG_COMPLETED)) {
+      ucs_trace("SCHED: sched %p task %p type %s not completed.", sched, task,
+                ucp_sched_type_to_str[task->type]);
+      uct_iface_sched_comp_test(sched->worker->tm.offload.iface->iface,
+                                task->comp);
+    }
+  }
+}
 
 unsigned ucp_sched_progress_cb(void *arg)
 {
-  ucs_status_ptr_t  ret;
   ucp_sched_t      *sched = (ucp_sched_t *)arg;
   ucp_sched_task_t *task;
   unsigned          progressed = 0;
+  ucs_status_t      status;
 
   ucs_assert(!sched->progressing);
   sched->progressing = 1;
@@ -392,13 +486,15 @@ unsigned ucp_sched_progress_cb(void *arg)
 
     ucs_trace("SCHED: sched %p task %p type %s has started", sched, task,
               ucp_sched_type_to_str[task->type]);
-    task->ret = task->ops.progress(task);
-    if (UCS_PTR_IS_ERR(task->ret)) {
-      return UCS_PTR_RAW_STATUS(task->ret);
+    status = task->ops.progress(task);
+    if (status != UCS_OK) {
+      return status;
     }
 
     ++progressed;
   }
+
+  ucp_sched_show_remaining(sched);
 
   sched->progressing = 0;
   if (sched->closing) {
@@ -408,20 +504,11 @@ unsigned ucp_sched_progress_cb(void *arg)
   return progressed;
 }
 
-static ucs_mpool_ops_t ucp_proxy_req_mpool_ops = {
-    .chunk_alloc   = ucs_mpool_chunk_malloc,
-    .chunk_release = ucs_mpool_chunk_free,
-    .obj_init      = NULL,
-    .obj_cleanup   = NULL,
-    .obj_str       = NULL
-};
-
 ucs_status_t ucp_sched_create(ucp_worker_h worker, ucp_sched_h *sched_p)
 {
-  ucp_sched_h        sched;
-  ucs_status_t       status;
-  ucs_mpool_params_t mp_params;
-  int                ret;
+  ucp_sched_h  sched;
+  ucs_status_t status;
+  int          ret;
 
   sched = ucs_mpool_get(&worker->tm.sched_mp);
   if (sched == NULL) {
@@ -444,32 +531,25 @@ ucs_status_t ucp_sched_create(ucp_worker_h worker, ucp_sched_h *sched_p)
   }
 
   status = ucp_sched_mpool_init(&sched->edge_mp, sizeof(ucp_sched_edge_t),
-                                UCP_SCHED_INITIAL_EDGES, "ucp_sched_edges");
+                                UCP_SCHED_INITIAL_EDGES, "ucp_sched_edge");
   if (status != UCS_OK) {
     goto err_task_mp;
   }
 
+  status = ucp_sched_mpool_init(&sched->unpack_mp, sizeof(ucp_sched_unpack_t),
+                                UCP_SCHED_INITIAL_UNPACK, "ucp_sched_unpack");
+  if (status != UCS_OK) {
+    goto err_edge_mp;
+  }
+
   if (worker->tm.offload.iface != NULL) {
     sched->flags |= UCP_SCHED_OFFLOAD_ENABLED;
-
-    ucs_mpool_params_reset(&mp_params);
-    mp_params.elem_size =
-            worker->context->config.ext.seg_size + sizeof(ucp_request_t);
-    mp_params.align_offset    = sizeof(ucp_request_t);
-    mp_params.elems_per_chunk = 32;
-    mp_params.ops             = &ucp_proxy_req_mpool_ops;
-    mp_params.name            = "ucp_sched_bufs";
-    /* Create memory pool of bounce buffers */
-    status = ucs_mpool_init(&mp_params, &sched->proxy_req_mp);
-    if (status != UCS_OK) {
-      goto err_edge_mp;
-    }
   }
 
   kh_put(ucp_tag_sched_hash, &worker->tm.sched_hash, sched, &ret);
   if (ret == UCS_KH_PUT_FAILED) {
     status = UCS_ERR_NO_MEMORY;
-    goto err_proxy_req_mp;
+    goto err_unpack_mp;
   }
 
   sched->progress_id = ucs_callbackq_add_safe(&worker->uct->progress_q,
@@ -484,10 +564,8 @@ ucs_status_t ucp_sched_create(ucp_worker_h worker, ucp_sched_h *sched_p)
   *sched_p = sched;
   return UCS_OK;
 
-err_proxy_req_mp:
-  if (sched->flags & UCP_SCHED_OFFLOAD_ENABLED) {
-    ucs_mpool_cleanup(&sched->proxy_req_mp, 1);
-  }
+err_unpack_mp:
+  ucs_mpool_cleanup(&sched->unpack_mp, 1);
 err_edge_mp:
   ucs_mpool_cleanup(&sched->edge_mp, 1);
 err_task_mp:

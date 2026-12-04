@@ -38,6 +38,7 @@ typedef struct {
                                    pack/unpack */
     size_t            length; /* Total packed flat length */
     size_t            offset; /* Current flat offset */
+    ucp_sched_task_t *task;
     union {
         struct {
             void                  *buffer;    /* Contiguous buffer pointer */

@@ -160,9 +160,10 @@ typedef struct uct_bxi_iface_send_op {
   uct_bxi_send_op_comp_t comp;      /* Handler called completion */
   ucs_list_link_t        elem;      /* Element on a TX outstanding list */
   uct_completion_t      *user_comp; /* User completion callback */
-  uct_bxi_ep_t          *ep;        /* OP endpoint */
-  size_t                 length;    /* Length of the OP */
-  uint16_t               ep_fb;     /* Endpoint fence beat at creation */
+  uct_bxi_sched_comp_t  *scomp;
+  uct_bxi_ep_t          *ep;     /* OP endpoint */
+  size_t                 length; /* Length of the OP */
+  uint16_t               ep_fb;  /* Endpoint fence beat at creation */
 
   union {
     struct {
@@ -197,13 +198,6 @@ typedef struct uct_bxi_iface_send_op {
     } atomic;
   };
 } uct_bxi_iface_send_op_t;
-
-typedef struct uct_bxi_sched_comp {
-  uct_sched_comp_t super;    /* Generic operation handle */
-  ptl_handle_ct_t  cth;      /* Counter handle */
-  ptl_size_t       ct_value; /* SW value tracking HW counter value */
-  ptl_handle_md_t  mdh;      /* MD used for scheduled send op */
-} uct_bxi_sched_comp_t;
 
 typedef struct uct_bxi_send_block {
   unsigned        flags;
@@ -342,7 +336,6 @@ typedef struct uct_bxi_iface {
       uct_tag_unexp_rndv_cb_t cb;  /* Callback for unexpected rndv messages */
     } rndv_unexp;
     ucs_mpool_t         recv_block_mp;   /* MP of exp block */
-    ucs_mpool_t         send_block_mp;   /* MP of send block */
     uct_bxi_conn_ooo_t *unexp_ooo;       /* Cached unexp ooo, used for cancel */
     unsigned int        rndv_hdr_offset; /* Offset of rndv hdr in payload */
   } tm;                                  /* Tag matching */
@@ -418,13 +411,13 @@ ucs_status_t uct_bxi_iface_tag_init(uct_bxi_iface_t              *iface,
 
 void uct_bxi_iface_tag_fini(uct_bxi_iface_t *iface);
 
-static UCS_F_ALWAYS_INLINE ucs_status_t
-uct_bxi_iface_tag_add_to_hash(uct_bxi_iface_t *iface, void *buffer)
+static UCS_F_ALWAYS_INLINE ucs_status_t uct_bxi_iface_tag_add_to_hash(
+        uct_bxi_iface_t *iface, void *buffer, unsigned flags)
 {
   int ret;
 
   /* Dot not add NULL buffer. */
-  if (buffer == NULL) {
+  if (buffer == NULL || (flags & UCT_TAG_RECV_LATE_COPY)) {
     return UCS_OK;
   }
 
@@ -579,7 +572,7 @@ uct_bxi_iface_complete_rndv(uct_bxi_iface_t *iface, uct_bxi_recv_block_t *block,
 
   //FIXME: get has to be performed on the block MD in order for the hw counter
   //       to be incremented and for the sw counter to keep track of it.
-  status = uct_bxi_wrap(PtlGet(block->mdh, (ptl_size_t)block->start,
+  status = uct_bxi_wrap(PtlGet(block->comp.mdh, (ptl_size_t)block->start,
                                block->size, initiator, pti, tag, 0, block->op));
   if (status != UCS_OK) {
     ucs_fatal("BXI: sw rndv get failed");
@@ -644,6 +637,7 @@ extern ucs_config_field_t uct_bxi_iface_config_table[];
 #define UCT_BXI_IFACE_INIT_TX_DESC(_desc, _ep, _handler)                       \
   (_desc)->comp.comp    = 1;                                                   \
   (_desc)->comp.handler = _handler;                                            \
+  (_desc)->scomp        = NULL;                                                \
   (_desc)->ep           = _ep;
 
 #define UCT_BXI_IFACE_GET_TX_BCOPY_DESC(_iface, _mp, _desc, _ep, _pack_cb,     \

@@ -646,9 +646,9 @@ err:
                                 int is_rndv) {
         ucp_request_param_t param = {};
         
-        param.op_attr_mask = UCP_OP_ATTR_FIELD_SCHEDH | 
+        param.op_attr_mask = UCP_OP_ATTR_FIELD_SCHED | 
             UCP_OP_ATTR_FLAG_OP_OFFLOAD;
-        param.schedh   = sched;
+        param.sched   = sched;
         return ucp_tag_send_nbx(e.ep(), buf, length, tag, &param);
     }
 
@@ -658,10 +658,10 @@ err:
                                 int is_rndv) {
         ucp_request_param_t param = {};
         
-        param.op_attr_mask  = UCP_OP_ATTR_FIELD_SCHEDH | 
+        param.op_attr_mask  = UCP_OP_ATTR_FIELD_SCHED | 
             UCP_OP_ATTR_FLAG_OP_OFFLOAD;
         param.op_attr_mask |= !is_rndv ? 0 : UCP_OP_ATTR_FIELD_EPH;
-        param.schedh   = sched;
+        param.sched   = sched;
         param.reply_ep = !is_rndv ? NULL : e.ep();
         return ucp_tag_recv_nbx(e.worker(), buf,
                                 length, tag, 0xffff, &param);

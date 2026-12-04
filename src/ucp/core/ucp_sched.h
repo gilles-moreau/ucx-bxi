@@ -95,7 +95,7 @@ typedef struct ucp_sched {
   ucs_mpool_t edge_mp;
 
   /* Reusable temporary array for transport offload dependency handles. */
-  uct_gop_h *gops;
+  uct_sched_comp_h *gops;
   size_t     gops_capacity;
 
   int      progress_id;

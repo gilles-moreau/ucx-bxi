@@ -270,6 +270,10 @@ static UCS_F_ALWAYS_INLINE int ucp_request_is_offloaded(ucp_request_t *req)
 static UCS_F_ALWAYS_INLINE void
 ucp_request_complete_tag_recv(ucp_request_t *req, ucs_status_t status)
 {
+    if (req->flags & UCP_REQUEST_FLAG_SCHED_COMPLETION) {
+        return;
+    }
+
     ucs_trace_req("completing receive request %p (%p) " UCP_REQUEST_FLAGS_FMT
                   " stag 0x%" PRIx64" len %zu, %s, task %p ",
                   req, req + 1, UCP_REQUEST_FLAGS_ARG(req->flags),
@@ -605,10 +609,17 @@ ucp_request_recv_data_unpack(ucp_request_t *req, const void *data,
         return ucp_request_recv_msg_truncated(req, length, offset);
     }
 
-    status = ucp_datatype_iter_unpack(&req->recv.dt_iter, req->recv.worker,
-                                      length, offset, data);
-    if (last || (status != UCS_OK)) {
-        ucp_datatype_iter_cleanup(&req->recv.dt_iter, dereg, UCP_DT_MASK_ALL);
+    if (req->task != NULL && !ucp_sched_task_recv_is_ready(req->task)) {
+        status = ucp_sched_task_unpack_add(req->task, data, length, offset, 
+                                           dereg, last);
+    } else {
+        status = ucp_datatype_iter_unpack(&req->recv.dt_iter, 
+                                          req->recv.worker,
+                                          length, offset, data);
+        if (last || (status != UCS_OK)) {
+            ucp_datatype_iter_cleanup(&req->recv.dt_iter, dereg, 
+                                      UCP_DT_MASK_ALL);
+        }
     }
 
     return status;

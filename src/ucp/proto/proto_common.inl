@@ -238,7 +238,6 @@ static UCS_F_ALWAYS_INLINE ucs_status_ptr_t ucp_proto_request_send_op_common(
         const ucp_proto_select_param_t *select_param, size_t msg_length)
 {
     ucs_string_buffer_t strb;
-    ucs_status_ptr_t status_ptr;
     ucs_status_t status;
 
     status = UCS_PROFILE_CALL(ucp_proto_request_lookup_proto, worker, ep, req,
@@ -283,6 +282,7 @@ static UCS_F_ALWAYS_INLINE ucs_status_ptr_t ucp_proto_request_send_op_common(
 static UCS_F_ALWAYS_INLINE ucs_status_ptr_t
 ucp_proto_request_send_op(ucp_ep_h ep, ucp_proto_select_t *proto_select,
                           ucp_worker_cfg_index_t rkey_cfg_index,
+
                           ucp_request_t *req, ucp_operation_id_t op_id,
                           const void *buffer, size_t count,
                           ucp_datatype_t datatype, size_t contig_length,

@@ -847,10 +847,7 @@ UCS_PROFILE_FUNC_VOID(ucp_proto_rndv_receive_start,
                                     &sg_count);
     }
 
-
     /* Remove offload flag if set since request cannot be offload. */
-    //TODO: remove and enable rndv_get protocol as offloaded.
-    recv_req->recv.op_attr &= ~UCP_OP_ATTR_FLAG_OP_OFFLOAD;
     status = ucp_proto_rndv_send_reply(worker, req, op_id,
                                        recv_req->recv.op_attr, rts->size,
                                        rkey_buffer, rkey_length, sg_count);
@@ -865,7 +862,12 @@ UCS_PROFILE_FUNC_VOID(ucp_proto_rndv_receive_start,
     recv_req->recv.proto_rndv_request = req;
 #endif
 
-    UCS_PROFILE_CALL_VOID(ucp_request_send, req);
+    if (recv_req->task != NULL) {
+        ucp_sched_task_swap_req(recv_req->task, recv_req, req);
+        ucp_sched_task_progress(req->task);
+    } else {
+        UCS_PROFILE_CALL_VOID(ucp_request_send, req);
+    }
 }
 
 UCS_PROFILE_FUNC(ucs_status_t, ucp_proto_rndv_send_start,

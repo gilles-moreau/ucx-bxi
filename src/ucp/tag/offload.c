@@ -292,8 +292,10 @@ ucp_tag_offload_set_recv_flags(ucp_worker_h worker, ucp_ep_h reply_ep,
                                 req->recv.op_attr, 0, req->recv.dt_iter.dt_class,
                                 &req->recv.dt_iter.mem_info, 1);
 
-    thresh_elem = ucp_proto_select_lookup(worker, &ucp_ep_config(reply_ep)->proto_select, 
-                                          reply_ep->cfg_index, UCP_WORKER_CFG_INDEX_NULL,
+    thresh_elem = ucp_proto_select_lookup(worker, 
+                                          &ucp_ep_config(reply_ep)->proto_select, 
+                                          reply_ep->cfg_index, 
+                                          UCP_WORKER_CFG_INDEX_NULL,
                                           &select_param, msg_length);
 
     ucp_proto_config_query(worker, &thresh_elem->proto_config, 
@@ -314,7 +316,7 @@ ucp_tag_offload_set_recv_flags(ucp_worker_h worker, ucp_ep_h reply_ep,
         
 check_schedule:
     /* Third, set schedule flag. */
-    flags |= req->recv.op_attr & UCP_OP_ATTR_FLAG_OP_OFFLOAD ? UCT_TAG_SCHEDULE : 0;
+    flags |= req->task != NULL ? UCT_TAG_SCHEDULE : 0;
 
     *flags_p = flags;
     *ep_p    = ep;

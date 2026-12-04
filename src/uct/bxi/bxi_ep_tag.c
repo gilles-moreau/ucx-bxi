@@ -19,25 +19,33 @@
 
 #define UCT_BXI_CT_INC (ptl_ct_event_t){.success = 1, .failure = 0}
 
-/* Callback of receiver for rendezvous protocol. */
-static void uct_bxi_recv_rndv_tag_handler(uct_bxi_iface_send_op_t *op,
-                                          const void              *resp)
+/* Callback of receiver protocol. */
+static void uct_bxi_recv_tag_handler(uct_bxi_iface_send_op_t *op,
+                                     const void              *resp)
 {
   uct_bxi_recv_block_t *block = op->rndv.block;
 
-  /* Whether rendezvous was offloaded or not, handler is called after the 
-   * completion of GET which is always performed on MD with counter,  so 
-   * corresponding sw counter must be incremented. */
-  uct_bxi_recv_block_update_cnt(block);
+  switch (block->sproto) {
+  case UCT_BXI_TAG_ID_RNDV_SW:
+    /* UCP will proceed with a normal software rendez-vous protocol. UCP 
+       * requires original address, in case of GPU memory it differs from 
+       * ev->start since we use the mapped by gdrcopy. */
+    block->ctx->rndv_cb(block->ctx, block->stag, block->orig, block->send_size,
+                        UCS_OK, 0);
+    break;
+  case UCT_BXI_TAG_ID_EAGER:
+  case UCT_BXI_TAG_ID_RNDV_HW:
+    /* Invoke tag-related callback. */
+    block->ctx->completed_cb(block->ctx, block->stag, 0, block->send_size, NULL,
+                             block->size < block->send_size ?
+                                     UCS_ERR_MESSAGE_TRUNCATED :
+                                     UCS_OK);
 
-  if (op->flags & UCT_BXI_IFACE_SEND_OP_FLAG_COMPLETED) {
+    break;
+  default:
+    ucs_error("BXI: unknown tag proto id %d", block->sproto);
     return;
   }
-
-  /* Invoke tag-related callback. */
-  block->ctx->completed_cb(
-          block->ctx, block->stag, 0, block->send_size, NULL,
-          block->size < block->send_size ? UCS_ERR_MESSAGE_TRUNCATED : UCS_OK);
 
   uct_bxi_recv_block_release(block);
 
@@ -185,6 +193,7 @@ ucs_status_t uct_bxi_ep_tag_eager_zcopy(uct_ep_h tl_ep, uct_tag_t tag,
   uct_bxi_sched_comp_t *sc = ucs_derived_of(comp->comp, uct_bxi_sched_comp_t);
   uct_bxi_iface_send_op_t *op;
   ptl_hdr_data_t           hdr;
+  ptl_ct_event_t           ct_value;
 
   UCT_BXI_CHECK_EP(ep);
   UCT_CHECK_IOV_SIZE(iovcnt, (unsigned long)iface->config.max_iovecs,
@@ -208,11 +217,15 @@ ucs_status_t uct_bxi_ep_tag_eager_zcopy(uct_ep_h tl_ep, uct_tag_t tag,
   UCT_BXI_TAG_HDR_SET(hdr, UCT_BXI_TAG_ID_EAGER, op->length, ep->conn);
   ep->conn->sn++;
 
-  if (ucs_unlikely(flags & UCT_TAG_SCHEDULE)) {
+  if (ucs_unlikely(comp->flags & UCT_TAG_SCHEDULE)) {
+    uct_bxi_wrap(PtlCTGet(sc->cth, &ct_value));
+    ucs_debug("BXI: ct value=%ld", ct_value.success);
     status = uct_bxi_wrap(
             PtlTriggeredPut(sc->mdh, (ptl_size_t)op->tag.buffer, op->length,
                             PTL_ACK_REQ, ep->dev_addr.pid, ep->iface_addr.tag,
                             tag, 0, op, hdr, sc->cth, sc->ct_value));
+    sc->ct_value++;
+    sc->super.flags |= UCT_TAG_COMP_ARMED;
   } else {
     status = uct_bxi_wrap(PtlPut(iface->tx.mdh, (ptl_size_t)op->tag.buffer,
                                  op->length, PTL_ACK_REQ, ep->dev_addr.pid,
@@ -304,11 +317,16 @@ uct_bxi_ep_tag_rndv_zcopy(uct_ep_h tl_ep, uct_tag_t tag, const void *header,
   me.match_id.phys.nid = ep->dev_addr.pid.phys.nid;
   me.match_id.phys.pid = ep->dev_addr.pid.phys.pid;
   me.uid               = PTL_UID_ANY;
-  me.ct_handle         = PTL_CT_NONE;
   me.ignore_bits       = 0;
   me.options           = PTL_ME_OP_GET | PTL_ME_EVENT_LINK_DISABLE |
                PTL_ME_EVENT_UNLINK_DISABLE | PTL_ME_MAY_ALIGN |
                PTL_ME_IS_ACCESSIBLE | PTL_ME_USE_ONCE;
+  if (flags & UCT_TAG_SCHEDULE) {
+    me.ct_handle  = sc->cth;
+    me.options   |= PTL_ME_EVENT_CT_COMM;
+  } else {
+    me.ct_handle = PTL_CT_NONE;
+  }
 
   /* Then, post the memory entry to the CTRL RXQ. Target will execute 
    * a GET operation on this. */
@@ -354,15 +372,16 @@ uct_bxi_ep_tag_rndv_zcopy(uct_ep_h tl_ep, uct_tag_t tag, const void *header,
   UCT_BXI_TAG_HDR_SET(hdr, UCT_BXI_TAG_ID_RNDV_HW, block->size, ep->conn);
   ep->conn->sn++;
 
-  if (ucs_unlikely(flags & UCT_TAG_SCHEDULE)) {
-    ucs_assert(sc != NULL);
+  if (ucs_unlikely(comp->flags & UCT_TAG_SCHEDULE)) {
     ucs_assert(!PtlHandleIsEqual(sc->cth, PTL_INVALID_HANDLE));
 
     status = uct_bxi_wrap(PtlTriggeredPut(
             sc->mdh, (ptl_size_t)(op + 1), size, PTL_ACK_REQ, ep->dev_addr.pid,
             ep->iface_addr.tag, tag, 0, op, hdr, sc->cth, sc->ct_value));
 
-    sc->ct_value++;
+    sc->ct_value    += 2;
+    op->scomp        = sc;
+    sc->super.flags |= UCT_TAG_COMP_ARMED;
   } else {
     //TODO: replace by PtlPutNB and handle PTL_TRY_AGAIN
     status = uct_bxi_wrap(PtlPut(iface->tx.mdh, (ptl_size_t)(op + 1), size,
@@ -397,6 +416,12 @@ ucs_status_t uct_bxi_ep_tag_rndv_cancel(uct_ep_h tl_ep, void *tl_op)
   uct_bxi_iface_send_op_t *op = (uct_bxi_iface_send_op_t *)tl_op;
 
   op->flags |= UCT_BXI_IFACE_SEND_OP_FLAG_CANCELLED;
+
+  /* If operation was scheduled, then posted rndv ME will never be matched 
+   * and we should update the tracking sw counter accordingly. */
+  if (op->scomp != NULL) {
+    op->scomp->ct_value--;
+  }
 
   /*  Uncertain if PTL_EVENT_ACK from the rendezvous message has 
    *  been processed, so we can't return the operation to the pool. 
@@ -467,64 +492,105 @@ err:
 }
 
 static UCS_F_ALWAYS_INLINE void
+uct_bxi_iface_sched_eager(uct_bxi_iface_t *iface, uct_bxi_recv_block_t *block,
+                          ptl_me_t *me, unsigned flags)
+{
+  ucs_status_t          status = UCS_OK;
+  uct_bxi_sched_comp_t *ctx_comp =
+          ucs_derived_of(block->ctx->comp, uct_bxi_sched_comp_t);
+  uct_bxi_md_t *md = uct_bxi_iface_md(iface);
+
+  me->ct_handle          = ctx_comp->cth;
+  me->options           |= PTL_ME_EVENT_CT_COMM;
+  ctx_comp->ct_value    += 1;
+  ctx_comp->super.flags |= UCT_TAG_COMP_ARMED;
+
+  if (flags & UCT_TAG_RECV_LATE_COPY) {
+    status = uct_bxi_wrap(PtlTriggeredGet(
+            ctx_comp->mdh, (ptl_size_t)(block + 1), block->op->length, md->pid,
+            iface->rx.rma.pti, 0, (ptl_size_t)block->start, block->op,
+            ctx_comp->cth, ctx_comp->ct_value));
+    if (status != UCS_OK) {
+      ucs_fatal("BXI: PtlTriggeredGet request return %d", status);
+    }
+    ctx_comp->ct_value += 1;
+  }
+}
+
+/* There are three main cases for the triggered get:
+ * - No offloaded rendez-vous, no schedule => no counters.
+ * - Offloaded rendez-vous => with counters, counted by events. In case 
+ *   of send/receiver disymmetry, get will match remote 0 length ME and 
+ *   be ignored.
+ *   Rendez-vous is offloaded only if UCT_TAG_RECV_RNDV is set.
+ * - Schedule => with counters, counted by event. UCT_TAG_SCHEDULE must 
+ *   be set. Rendez-vous is offloaded iff UCT_TAG_RECV_RNDV. 
+ *   UCT_TAG_RECV_REPLY_EP and UCT_TAG_SCHEDULE must be set as well.
+ **/
+
+static UCS_F_ALWAYS_INLINE void
+uct_bxi_iface_sched_rndv(uct_bxi_iface_t *iface, uct_bxi_ep_t *ep,
+                         uct_bxi_recv_block_t *block, ptl_me_t *me,
+                         unsigned flags)
+{
+  ucs_status_t          status = UCS_OK;
+  uct_bxi_sched_comp_t *comp;
+  ptl_match_bits_t      tag;
+  ucs_assert(ep != NULL);
+
+  if (flags & UCT_TAG_SCHEDULE) {
+    comp               = ucs_derived_of(block->ctx->comp, uct_bxi_sched_comp_t);
+    comp->super.flags |= UCT_TAG_COMP_ARMED;
+  } else {
+    comp = &block->comp;
+  }
+
+  me->ct_handle  = comp->cth;
+  me->options   |= PTL_ME_EVENT_CT_COMM | PTL_ME_EVENT_CT_OVERFLOW;
+
+  block->flags |= UCT_BXI_RECV_BLOCK_FLAG_RNDV_OFFLOADED |
+                  UCT_BXI_RECV_BLOCK_FLAG_INCREMENTED;
+
+  block->op->length = block->size;
+  UCT_BXI_RNDV_TAG_SET(tag, ep->iface_addr.ctrl, ep->conn->id.conn_key,
+                       ep->conn->recv);
+
+  //TODO: think about adding the operation to the send queue of the endpoint.
+  //      Problem rn is that this cannot be supported without reply_ep.
+  //      Except if we put the send queue to the conn structure?
+  status = uct_bxi_wrap(PtlTriggeredGet(comp->mdh, (ptl_size_t)block->start,
+                                        block->op->length, ep->dev_addr.pid,
+                                        ep->iface_addr.ctrl, tag, 0, block->op,
+                                        comp->cth, comp->ct_value + 1));
+  if (status != UCS_OK) {
+    ucs_fatal("BXI: PtlTriggeredGet request return %d", status);
+  }
+
+  comp->ct_value += 2;
+
+  ucs_debug("BXI: recv trig get. ep=%p, start=%lu, length=%lu, "
+            "tag=0x%016lx, "
+            "nid=%u, pid=%u, pti=%d, conn_key=%d, op=%p, recv block=%p, ct "
+            "value=%lu",
+            ep, (ptl_size_t)block->start, block->op->length, tag,
+            ep->dev_addr.pid.phys.nid, ep->dev_addr.pid.phys.pid,
+            ep->iface_addr.ctrl, ep->conn->id.conn_key, block->op, block,
+            block->comp.ct_value);
+
+  /* Increment rndv receive counter. */
+  uct_bxi_rndv_inc_recv_cnt(iface, ep->conn);
+}
+
+static UCS_F_ALWAYS_INLINE void
 uct_bxi_iface_block_init_trigget(uct_bxi_iface_t *iface, uct_bxi_ep_t *ep,
                                  uct_bxi_recv_block_t *block, ptl_me_t *me,
                                  unsigned flags)
 {
-  ucs_status_t     status = UCS_OK;
-  ptl_match_bits_t tag;
 
-  /* There are three main cases for the triggered get:
-   * - No offloaded rendez-vous, no schedule => no counters.
-   * - Offloaded rendez-vous => with counters, counted by events. In case 
-   *   of send/receiver disymmetry, get will match remote 0 length ME and 
-   *   be ignored.
-   *   Rendez-vous is offloaded only if UCT_TAG_RECV_RNDV is set.
-   * - Schedule => with counters, counted by event. UCT_TAG_SCHEDULE must 
-   *   be set. Rendez-vous is offloaded iff UCT_TAG_RECV_RNDV. 
-   *   UCT_TAG_RECV_REPLY_EP and UCT_TAG_SCHEDULE must be set as well.
-   **/
-
-  if (flags & (UCT_TAG_SCHEDULE | UCT_TAG_RECV_RNDV)) {
-    /* Counter is needed. */
-    block->flags |= UCT_BXI_RECV_BLOCK_FLAG_COUNTER_ENABLED;
-    /* Update ME parameters. */
-    me->ct_handle  = block->cth;
-    me->options   |= PTL_ME_EVENT_CT_COMM | PTL_ME_EVENT_CT_OVERFLOW;
-
-    if (flags & UCT_TAG_RECV_RNDV) {
-      ucs_assert(ep != NULL);
-      block->flags |= UCT_BXI_RECV_BLOCK_FLAG_RNDV |
-                      UCT_BXI_RECV_BLOCK_FLAG_RNDV_OFFLOADED |
-                      UCT_BXI_RECV_BLOCK_FLAG_INCREMENTED;
-
-      block->op->length = block->size;
-      UCT_BXI_RNDV_TAG_SET(tag, ep->iface_addr.ctrl, ep->conn->id.conn_key,
-                           ep->conn->recv);
-
-      //TODO: think about adding the operation to the send queue of the endpoint.
-      //      Problem rn is that this cannot be supported without reply_ep.
-      //      Except if we put the send queue to the conn structure?
-      status = uct_bxi_wrap(PtlTriggeredGet(
-              block->mdh, (ptl_size_t)block->start, block->op->length,
-              ep->dev_addr.pid, ep->iface_addr.ctrl, tag, 0, block->op,
-              block->cth, block->ct_value + 1));
-      if (status != UCS_OK) {
-        ucs_fatal("BXI: PtlTriggeredGet request return %d", status);
-      }
-
-      ucs_debug(
-              "BXI: recv trig get. ep=%p, start=%lu, length=%lu, tag=0x%016lx, "
-              "nid=%u, pid=%u, pti=%d, conn_key=%d, op=%p, recv block=%p, ct "
-              "value=%lu",
-              ep, (ptl_size_t)block->start, block->op->length, tag,
-              ep->dev_addr.pid.phys.nid, ep->dev_addr.pid.phys.pid,
-              ep->iface_addr.ctrl, ep->conn->id.conn_key, block->op, block,
-              block->ct_value);
-
-      /* Increment rndv receive counter. */
-      uct_bxi_rndv_inc_recv_cnt(iface, ep->conn);
-    }
+  if (flags & UCT_TAG_RECV_RNDV) {
+    uct_bxi_iface_sched_rndv(iface, ep, block, me, flags);
+  } else if (flags & UCT_TAG_SCHEDULE) {
+    uct_bxi_iface_sched_eager(iface, block, me, flags);
   } else {
     me->ct_handle = PTL_CT_NONE;
   }
@@ -546,7 +612,7 @@ ucs_status_t uct_bxi_iface_tag_recv_zcopy(uct_iface_h tl_iface, uct_tag_t tag,
                      "uct_bxi_iface_tag_recv_zcopy");
 
   /* The same tag cannot be associated to the same buffer. */
-  status = uct_bxi_iface_tag_add_to_hash(iface, resolved_laddr);
+  status = uct_bxi_iface_tag_add_to_hash(iface, resolved_laddr, ctx->flags);
   if (status != UCS_OK) {
     goto err;
   }
@@ -572,7 +638,7 @@ ucs_status_t uct_bxi_iface_tag_recv_zcopy(uct_iface_h tl_iface, uct_tag_t tag,
    *   protocol upon PTL_EVENT_PUT handling, 
    * - otherwise, operation will be triggered. */
   UCT_BXI_IFACE_GET_TX_OP_COMP_ERR(iface, &iface->tx.send_op_mp, block->op, ep,
-                                   NULL, uct_bxi_recv_rndv_tag_handler,
+                                   NULL, uct_bxi_recv_tag_handler,
                                    status = UCS_ERR_NO_RESOURCE;
                                    goto err_release_block);
   /* There are two stages to complete the operation, and the end of each stage 
@@ -599,8 +665,8 @@ ucs_status_t uct_bxi_iface_tag_recv_zcopy(uct_iface_h tl_iface, uct_tag_t tag,
   /* Set portals counter according to flags. */
   uct_bxi_iface_block_init_trigget(iface, ep, block, &me, ctx->flags);
 
-  me.start       = block->start;
-  me.length      = block->size;
+  me.start  = ctx->flags & UCT_TAG_RECV_LATE_COPY ? block + 1 : block->start;
+  me.length = block->size;
   me.match_bits  = tag;
   me.ignore_bits = ~tag_mask;
 
@@ -618,7 +684,6 @@ ucs_status_t uct_bxi_iface_tag_recv_zcopy(uct_iface_h tl_iface, uct_tag_t tag,
   return status;
 
 err_release_op:
-  uct_bxi_recv_block_cancel_triggered(block);
   uct_bxi_iface_release_op(block->op);
 err_release_block:
   uct_bxi_recv_block_release(block);
@@ -637,7 +702,9 @@ ucs_status_t uct_bxi_iface_tag_recv_cancel(uct_iface_h        tl_iface,
   uct_bxi_iface_t      *iface  = ucs_derived_of(tl_iface, uct_bxi_iface_t);
   uct_bxi_conn_id_t     cid    = {0};
   uct_bxi_conn_t       *conn   = NULL;
-  ptl_match_bits_t      tag;
+  uct_bxi_sched_comp_t *comp =
+          ucs_derived_of(block->ctx->comp, uct_bxi_sched_comp_t);
+  ptl_match_bits_t tag;
 
   /* Must be removed for both eager and rndv requests. */
   uct_bxi_iface_tag_del_from_hash(iface, block->start);
@@ -647,10 +714,6 @@ ucs_status_t uct_bxi_iface_tag_recv_cancel(uct_iface_h        tl_iface,
      * consumed and ME unlinked already. Event data was cached in the interface 
      * to be retrieved now. */
     ucs_assert(iface->tm.unexp_ooo != NULL);
-
-    if (block->flags & UCT_BXI_RECV_BLOCK_FLAG_COUNTER_ENABLED) {
-      uct_bxi_recv_block_update_cnt(block);
-    }
 
     if (uct_bxi_iface_is_rndv_hw(iface, iface->tm.unexp_ooo)) {
 
@@ -701,9 +764,20 @@ ucs_status_t uct_bxi_iface_tag_recv_cancel(uct_iface_h        tl_iface,
       /* Either unexpected sw rndv or eager. */
       if (block->flags & UCT_BXI_RECV_BLOCK_FLAG_RNDV_OFFLOADED) {
         ucs_assert(block->op->ep != NULL);
-        uct_bxi_recv_block_cancel_triggered(block);
         uct_bxi_rndv_dec_recv_cnt(iface, block->op->ep->conn);
       }
+
+      /* Counter is only incremented for expected receive. We must then manually 
+       * increment the completion counter for next tasks to be triggered. We made 
+       * sure that data is unpacked before by UCP. We also need to cancel the get
+       * linked to this since data has already been copied to user data. */
+      if (block->ctx->flags & UCT_TAG_SCHEDULE) {
+        uct_bxi_wrap(PtlCTCancelTriggered(comp->cth));
+        /* Unarm ct to tell scheduler to manually increment counter during task 
+         * completion. */
+        comp->super.flags &= ~UCT_TAG_COMP_ARMED;
+      }
+
       /* Reset to NULL to let uct_bxi_iface_block_handle_tag_unexp know the ME 
        * do not need to be consumed. */
       iface->tm.unexp_ooo = NULL;
@@ -736,6 +810,7 @@ ucs_status_t uct_bxi_iface_sched_comp_add(uct_iface_h       tl_iface,
   uct_bxi_sched_comp_t *comp;
   uct_bxi_sched_comp_t *tmp_comp;
   size_t                i;
+  ptl_size_t            thresh;
 
   /* First, allocate a completion handle. */
   comp = ucs_mpool_get(&iface->tm.comp_mp);
@@ -743,14 +818,21 @@ ucs_status_t uct_bxi_iface_sched_comp_add(uct_iface_h       tl_iface,
     status = UCS_ERR_NO_RESOURCE;
     goto err;
   }
+  comp->super.flags = 0;
 
   for (i = 0; i < prev_cnt; i++) {
     tmp_comp = ucs_derived_of(tl_prevs[i], uct_bxi_sched_comp_t);
 
     ucs_assert(!PtlHandleIsEqual(tmp_comp->cth, PTL_INVALID_HANDLE));
 
+    if (!(tmp_comp->super.flags & UCT_TAG_COMP_ARMED)) {
+      thresh = tmp_comp->ct_value + 1;
+    } else {
+      thresh = tmp_comp->ct_value;
+    }
+
     status = uct_bxi_wrap(PtlTriggeredCTInc(comp->cth, UCT_BXI_CT_INC,
-                                            tmp_comp->cth, tmp_comp->ct_value));
+                                            tmp_comp->cth, thresh));
     if (status != UCS_OK) {
       ucs_fatal("BXI: failed setting trig inc.");
     }
@@ -761,6 +843,25 @@ ucs_status_t uct_bxi_iface_sched_comp_add(uct_iface_h       tl_iface,
 
 err:
   return status;
+}
+
+void uct_bxi_iface_sched_comp_comp(uct_iface_h      tl_iface,
+                                   uct_sched_comp_h tl_comp)
+{
+  uct_bxi_sched_comp_t *comp = ucs_derived_of(tl_comp, uct_bxi_sched_comp_t);
+
+  uct_bxi_wrap(PtlCTInc(comp->cth, UCT_BXI_CT_INC));
+  comp->ct_value++;
+}
+
+void uct_bxi_iface_sched_comp_test(uct_iface_h      tl_iface,
+                                   uct_sched_comp_h tl_comp)
+{
+  uct_bxi_sched_comp_t *comp = ucs_derived_of(tl_comp, uct_bxi_sched_comp_t);
+  ptl_ct_event_t        ct_value;
+
+  uct_bxi_wrap(PtlCTGet(comp->cth, &ct_value));
+  ucs_debug("BXI: cth=%p, ct value=%ld", comp->cth.handle, ct_value.success);
 }
 
 void uct_bxi_iface_sched_comp_rm(uct_iface_h tl_iface, uct_sched_comp_h tl_comp)

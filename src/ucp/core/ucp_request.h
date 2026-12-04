@@ -56,6 +56,7 @@ enum {
     UCP_REQUEST_FLAG_USER_HEADER_COPIED    = UCS_BIT(19),
     UCP_REQUEST_FLAG_USAGE_TRACKED         = UCS_BIT(20),
     UCP_REQUEST_FLAG_SCHEDULED             = UCS_BIT(21),
+    UCP_REQUEST_FLAG_SCHED_COMPLETION      = UCS_BIT(22),
 #if UCS_ENABLE_ASSERT
     UCP_REQUEST_FLAG_STREAM_RECV           = UCS_BIT(22),
     UCP_REQUEST_DEBUG_FLAG_EXTERNAL        = UCS_BIT(23),
@@ -504,6 +505,7 @@ struct ucp_recv_desc {
                                                     AM memory pool or freeing it
                                                     in case of assembled
                                                     multi-fragment active message */
+    ucs_list_link_t         sched;           /* Schedule list element */
 #if ENABLE_DEBUG_DATA
     const char              *name;           /* Object name, debug only */
 #endif

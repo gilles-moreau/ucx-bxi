@@ -204,7 +204,6 @@ UCS_PROFILE_FUNC(ucs_status_ptr_t, ucp_atomic_op_nbx,
     ucs_status_ptr_t status_p;
     ucs_status_t status;
     ucp_request_t *req;
-    ucp_sched_t *sched;
     uint64_t value;
     size_t op_size;
     int op_id;
@@ -268,18 +267,13 @@ UCS_PROFILE_FUNC(ucs_status_ptr_t, ucp_atomic_op_nbx,
         ucp_amo_init_proto(req, ucp_uct_atomic_op_table[opcode], remote_addr,
                            rkey, ucp_uct_atomic_type_table[type]);
 
-        sched     = UCP_REQUEST_PARAM_FIELD(param, SCHEDH, schedh, NULL);
-        req->task = NULL;
-        if (ucs_unlikely(sched != NULL)) {
-            status = ucp_sched_task_init(sched, req, UCP_SCHED_TASK_TYPE_AMO, 
-                                         (void*)buffer, (void*)remote_addr, 
-                                         ucp_contig_dt_length(param->datatype, count), 
-                                         ep, &req->task);
-            if (status != UCS_OK) {
-                ucp_request_put_param(param, req);
-                return UCS_STATUS_PTR(status);
-            }
-        }
+        req->task = ucp_sched_task_create_param(
+                param, req, UCP_SCHED_TASK_TYPE_SEND, (void *)buffer,
+                (void *)remote_addr, count, ep, {
+                  status_p = UCS_STATUS_PTR(UCS_ERR_NO_MEMORY);
+                  ucp_request_put(req);
+                  goto out;
+                });
 
         if (param->op_attr_mask & UCP_OP_ATTR_FIELD_REPLY_BUFFER) {
             req->send.amo.reply_buffer = param->reply_buffer;

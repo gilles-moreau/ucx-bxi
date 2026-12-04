@@ -94,7 +94,7 @@ ucp_tag_send_start_rndv(ucp_request_t *sreq, const ucp_request_param_t *param)
     ucp_ep_h ep = sreq->send.ep;
     ucs_status_t status;
 
-    if (ucs_unlikely(param->op_attr_mask & UCP_OP_ATTR_FIELD_SCHEDH)) {
+    if (ucs_unlikely(param->op_attr_mask & UCP_OP_ATTR_FIELD_SCHED)) {
         ucs_error("Offloaded operation not yet supported with old protocol.");
         return UCS_ERR_NOT_IMPLEMENTED;
     }

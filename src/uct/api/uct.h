@@ -608,6 +608,12 @@ enum uct_tag_flags {
                                                  matched in software. Needed for BXI. */
     UCT_TAG_RECV_RNDV         = UCS_BIT(3), /**< Whether receive is expecting a 
                                                  rendezvous. Needed for BXI. */
+    UCT_TAG_RECV_LATE_COPY    = UCS_BIT(4), /**< Perform a late copy based on 
+                                                 scheduling completion to avoid 
+                                                 corruption on multiple buffer with 
+                                                 overlap. */
+    UCT_TAG_COMP_ARMED        = UCS_BIT(5), /**< Indicate that completion was armed by 
+                                                 the transport. */
 };
 
 
@@ -3722,6 +3728,26 @@ UCT_INLINE_API ucs_status_t uct_iface_sched_comp_add(uct_iface_h iface,
                                                      uct_sched_comp_h *next_p)
 {
     return iface->ops.iface_sched_comp_add(iface, prevs, prev_cnt, next_p);
+}
+
+/**
+ * @ingroup UCT_TAG
+ * @brief Manually complete the completion handle.
+ *
+ * @param [in]    iface     Interface.
+ * @param [in]    comp      Completion handle to be complete.
+ *
+ */
+UCT_INLINE_API void uct_iface_sched_comp_comp(uct_iface_h iface,
+                                            uct_sched_comp_h comp)
+{
+    iface->ops.iface_sched_comp_comp(iface, comp);
+}
+
+UCT_INLINE_API void uct_iface_sched_comp_test(uct_iface_h iface,
+                                            uct_sched_comp_h comp)
+{
+    iface->ops.iface_sched_comp_test(iface, comp);
 }
 
 /**

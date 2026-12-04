@@ -55,7 +55,7 @@ static void ucp_tag_recv_eager_multi(ucp_worker_h worker, ucp_request_t *req,
     }
 }
 
-ucs_status_ptr_t ucp_tag_recv_common(
+static UCS_F_ALWAYS_INLINE ucs_status_ptr_t ucp_tag_recv_common(
         ucp_worker_h worker, void *buffer, size_t count, ucp_tag_t tag,
         ucp_tag_t tag_mask, ucp_request_t *req, ucp_recv_desc_t *rdesc,
         const ucp_request_param_t *param, const char *debug_name)
@@ -74,6 +74,18 @@ ucs_status_ptr_t ucp_tag_recv_common(
     req->recv.proto_rndv_request = NULL;
 #endif
 
+    req->task =
+            ucp_sched_task_create_param(param, req, UCP_SCHED_TASK_TYPE_RECV,
+                                        NULL, buffer, count, param->reply_ep, {
+                                          status = UCS_ERR_NO_MEMORY;
+                                          goto out_request_put;
+                                        });
+
+    status = ucp_sched_task_schedule(req->task);
+    if (status != UCS_OK) {
+        goto out_request_put;
+    }
+
     /* First, check the fast path case - single fragment
      * in this case avoid initializing most of request fields
      * */
@@ -86,18 +98,30 @@ ucs_status_ptr_t ucp_tag_recv_common(
             ucp_tag_eager_sync_send_ack(worker, rdesc + 1, rdesc->flags);
         }
 
-        req->flags                    = UCP_REQUEST_FLAG_COMPLETED |
-                                        UCP_REQUEST_FLAG_RECV_TAG;
         hdr_len                       = rdesc->payload_offset;
         recv_len                      = rdesc->length - hdr_len;
         req->recv.tag.info.sender_tag = ucp_rdesc_get_tag(rdesc);
         req->recv.tag.info.length     = recv_len;
 
-        status = ucp_datatype_iter_unpack_single(worker, buffer, count,
-                                                 UCS_PTR_BYTE_OFFSET(rdesc + 1,
-                                                                     hdr_len),
-                                                 recv_len, 1, param);
+        if (req->task != NULL && !ucp_sched_task_recv_is_ready(req->task)) {
+            status = ucp_sched_task_unpack_add(
+                    req->task, UCS_PTR_BYTE_OFFSET(rdesc + 1, hdr_len), 
+                    recv_len, 0, 0, 1);
+            if (status != UCS_OK) {
+              goto out_request_put;
+            }
+            req->flags = UCP_REQUEST_FLAG_RECV_TAG | 
+                         UCP_REQUEST_FLAG_SCHEDULED;
+            goto out_unpack_inprogress;
+        }
+
+        status = ucp_datatype_iter_unpack_single(
+            worker, buffer, count,
+            UCS_PTR_BYTE_OFFSET(rdesc + 1, hdr_len), recv_len, 1, param);
+
         ucp_recv_desc_release(rdesc);
+
+        req->flags  = UCP_REQUEST_FLAG_COMPLETED | UCP_REQUEST_FLAG_RECV_TAG;
 
         req->status = status;
         UCS_PROFILE_REQUEST_EVENT(req, "complete_imm_tag_recv", 0);
@@ -114,13 +138,16 @@ ucs_status_ptr_t ucp_tag_recv_common(
     /* Initialize receive request */
     req->status      = UCS_OK;
     req->flags       = UCP_REQUEST_FLAG_RECV_TAG;
-    req->flags      |= (req->task != NULL) ? UCP_REQUEST_FLAG_SCHEDULED : 0;
     req->recv.worker = worker;
 
     status = ucp_datatype_iter_init_unpack(worker->context, buffer, count,
                                            &req->recv.dt_iter, param);
     if (status != UCS_OK) {
         goto out_request_put;
+    }
+    
+    if (req->task != NULL) {
+        req->flags         |= UCP_REQUEST_FLAG_SCHEDULED;
     }
 
     if (req->recv.dt_iter.dt_class != UCP_DATATYPE_CONTIG) {
@@ -166,16 +193,11 @@ ucs_status_ptr_t ucp_tag_recv_common(
                       req + 1);
     }
 
+out_unpack_inprogress:
     ucp_request_set_callback_param(param, recv, req, recv.tag);
     return req + 1;
 
 out_completed:
-    if (ucs_unlikely(req->task != NULL)) {
-        /* Call completion manually since receive request completion will not 
-         * be called in this path. */
-        ucp_sched_task_complete(req->task, req->status);
-    }
-
     if (param->op_attr_mask & UCP_OP_ATTR_FLAG_NO_IMM_CMPL) {
         /* coverity[address_free] */
         /* coverity[offset_free] */
@@ -253,9 +275,7 @@ UCS_PROFILE_FUNC(ucs_status_ptr_t, ucp_tag_recv_nbx,
 {
     ucp_recv_desc_t *rdesc;
     ucs_status_ptr_t ret;
-    ucs_status_t status;
     ucp_request_t *req;
-    ucp_sched_t *sched;
 
     UCP_CONTEXT_CHECK_FEATURE_FLAGS(worker->context, UCP_FEATURE_TAG,
                                     return UCS_STATUS_PTR(UCS_ERR_INVALID_PARAM));
@@ -268,33 +288,9 @@ UCS_PROFILE_FUNC(ucs_status_ptr_t, ucp_tag_recv_nbx,
         goto out;
     });
 
-    sched = UCP_REQUEST_PARAM_FIELD(param, SCHEDH, schedh, NULL);
-    if (sched != NULL) {
-        status = ucp_sched_task_init(sched, req, UCP_SCHED_TASK_TYPE_RECV, 
-                                     NULL, buffer, 
-                                     ucp_contig_dt_length(param->datatype, count), 
-                                     NULL, &req->task);
-        if (status != UCS_OK) {
-            return UCS_STATUS_PTR(status);
-        }
-
-        status = ucp_sched_task_schedule(req->task); 
-        if (status < 0) {
-            ret = UCS_STATUS_PTR(status);
-            ucp_request_put_param(param, req);
-            goto out;
-        }
-
-        ucp_sched_task_recv_save_params(req->task, param, tag, tag_mask, 
-                                        count, buffer, 
-                                        ucp_tag_sched_recv_progress);
-
-        ret = ucp_sched_task_progress(req->task);
-    } else {
-        rdesc = ucp_tag_unexp_search(&worker->tm, tag, tag_mask, 1, "recv_nbx");
-        ret   = ucp_tag_recv_common(worker, buffer, count, tag, tag_mask, req,
-                                    rdesc, param, "recv_nbx");
-    }
+    rdesc = ucp_tag_unexp_search(&worker->tm, tag, tag_mask, 1, "recv_nbx");
+    ret   = ucp_tag_recv_common(worker, buffer, count, tag, tag_mask, req,
+                                rdesc, param, "recv_nbx");
 
 out:
     UCP_WORKER_THREAD_CS_EXIT_CONDITIONAL(worker);

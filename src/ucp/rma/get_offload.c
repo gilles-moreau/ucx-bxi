@@ -150,7 +150,7 @@ ucp_proto_get_offload_zcopy_send_func(ucp_request_t *req,
     const ucp_proto_multi_priv_t *mpriv;
     uct_iov_t iov;
 
-    if (ucs_unlikely(ucp_request_is_offloaded(req))) {
+    if (ucs_unlikely(req->task->comp != NULL)) {
         req->send.state.uct_comp.comp = req->task->comp;
         req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
     }

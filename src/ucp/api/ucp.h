@@ -739,7 +739,7 @@ typedef enum {
     UCP_OP_ATTR_FIELD_MEMORY_TYPE   = UCS_BIT(6),  /**< memory type field */
     UCP_OP_ATTR_FIELD_RECV_INFO     = UCS_BIT(7),  /**< recv_info field */
     UCP_OP_ATTR_FIELD_MEMH          = UCS_BIT(8),  /**< memory handle field */
-    UCP_OP_ATTR_FIELD_SCHEDH        = UCS_BIT(9),  /**< schedule handle field */
+    UCP_OP_ATTR_FIELD_SCHED         = UCS_BIT(9),  /**< schedule handle field */
     UCP_OP_ATTR_FIELD_EPH           = UCS_BIT(10), /**< endpoint handle field */
     UCP_OP_ATTR_FIELD_AMO_TYPE      = UCS_BIT(11), /**< primitive type field */
 
@@ -1859,12 +1859,12 @@ typedef struct {
     ucp_mem_h memh;
 
     /**
-     * Scheduler handle.
+     * Scheduler.
      * If the handle is provided, dependencies with other previous offloaded 
      * operations will be checked to get the operation offload context necessary 
      * to trigger the operation upon subsequent events.
      */
-    ucp_sched_h schedh;
+    ucp_sched_h sched;
 
     /**
      * Endpoint handle.

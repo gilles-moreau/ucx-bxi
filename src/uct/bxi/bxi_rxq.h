@@ -7,12 +7,11 @@
 typedef struct uct_bxi_rxq uct_bxi_rxq_t;
 
 enum {
-  UCT_BXI_RECV_BLOCK_FLAG_IN_USE          = UCS_BIT(0),
-  UCT_BXI_RECV_BLOCK_FLAG_RNDV            = UCS_BIT(1),
-  UCT_BXI_RECV_BLOCK_FLAG_RNDV_OFFLOADED  = UCS_BIT(2),
-  UCT_BXI_RECV_BLOCK_FLAG_COUNTER_ENABLED = UCS_BIT(3),
-  UCT_BXI_RECV_BLOCK_FLAG_INCREMENTED     = UCS_BIT(4),
-  UCT_BXI_RECV_BLOCK_FLAG_PENDING_LINK    = UCS_BIT(5),
+  UCT_BXI_RECV_BLOCK_FLAG_IN_USE         = UCS_BIT(0),
+  UCT_BXI_RECV_BLOCK_FLAG_RNDV_OFFLOADED = UCS_BIT(1),
+  UCT_BXI_RECV_BLOCK_FLAG_INCREMENTED    = UCS_BIT(2),
+  UCT_BXI_RECV_BLOCK_FLAG_PENDING_LINK   = UCS_BIT(3),
+  UCT_BXI_RECV_BLOCK_FLAG_LATE_COPY      = UCS_BIT(4),
 };
 
 typedef struct uct_bxi_recv_block_params {
@@ -24,6 +23,13 @@ typedef struct uct_bxi_recv_block_params {
   unsigned         options;
   ptl_handle_ct_t  cth;
 } uct_bxi_recv_block_params_t;
+
+typedef struct uct_bxi_sched_comp {
+  uct_sched_comp_t super;    /* Generic operation handle */
+  ptl_handle_ct_t  cth;      /* Counter handle */
+  ptl_size_t       ct_value; /* SW value tracking HW counter value */
+  ptl_handle_md_t  mdh;      /* MD used for scheduled send op or recv get */
+} uct_bxi_sched_comp_t;
 
 typedef struct uct_bxi_recv_block {
   unsigned              flags;
@@ -38,14 +44,12 @@ typedef struct uct_bxi_recv_block {
   ucs_list_link_t       c_elem;      /* Element in the cancel list */
   uct_tag_t             tag;         /* Needed in case block is cancelled */
   uct_tag_t             stag;        /* Send tag */
+  int                   sproto;      /* Send proto */
   ptl_list_t            list;        /* overflow or priority list */
   uct_bxi_block_handler handler;     /* Receive block handler on event */
   uct_tag_context_t    *ctx;         /* Tag context provided by upper layer */
   ptl_handle_me_t       meh;         /* Memory Entry handle */
-  ptl_handle_ct_t       cth;         /* Counter handle associated to 
-                                        the block */
-  ptl_handle_md_t       mdh;         /* Memory Descriptor used for GET */
-  ptl_size_t            ct_value;    /* SW counter tracking HW counter */
+  uct_bxi_sched_comp_t  comp;        /* Schedule completion */
   int                   pending_ooo; /* Number of pending ooo */
   uct_bxi_iface_send_op_t *op;       /* OP in case of GET protocol */
   uint64_t                 pad;      /* Padding for zcopy */
@@ -139,19 +143,6 @@ uct_bxi_recv_block_unexp_activate(uct_bxi_recv_block_t *block)
   }
 
   return UCS_OK;
-}
-
-static UCS_F_ALWAYS_INLINE void
-uct_bxi_recv_block_update_cnt(uct_bxi_recv_block_t *block)
-{
-  block->ct_value += 1;
-}
-
-static UCS_F_ALWAYS_INLINE void
-uct_bxi_recv_block_cancel_triggered(uct_bxi_recv_block_t *block)
-{
-  ucs_assert(!PtlHandleIsEqual(block->cth, PTL_CT_NONE));
-  PtlCTCancelTriggered(block->cth);
 }
 
 #endif

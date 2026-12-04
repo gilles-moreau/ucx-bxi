@@ -3,6 +3,17 @@
 
 #include "ucp_sched.h"
 
+static UCS_F_ALWAYS_INLINE int ucp_sched_task_recv_is_ready(ucp_sched_task_t *task)
+{
+  return task->remaining_deps == 0;
+}
+
+static UCS_F_ALWAYS_INLINE void
+ucp_sched_get_last_task(ucp_sched_t *sched, ucp_sched_task_t **task_p)
+{
+  *task_p = ucs_list_head(&sched->schedule, ucp_sched_task_t, elem);
+}
+
 static UCS_F_ALWAYS_INLINE void ucp_sched_make_ready(ucp_sched_t      *sched,
                                                      ucp_sched_task_t *task)
 {
@@ -40,6 +51,7 @@ ucp_sched_task_complete(ucp_sched_task_t *task, ucs_status_t status)
     task->flags |= UCP_SCHED_TASK_FLAG_COMPLETED;
     ucs_trace("SCHED: schedule %p task %p type %d is completed.", task->sched,
               task, task->type);
+    ucp_sched_task_arm_comp(task);
     ucs_list_for_each (edge, &task->successors, from_link) {
       ucs_assert(edge->to->remaining_deps > 0);
       --edge->to->remaining_deps;
@@ -53,18 +65,18 @@ ucp_sched_task_complete(ucp_sched_task_t *task, ucs_status_t status)
   return UCS_OK;
 }
 
-static UCS_F_ALWAYS_INLINE ucs_status_ptr_t
+static UCS_F_ALWAYS_INLINE ucs_status_t
 ucp_sched_task_progress(ucp_sched_task_t *task)
 {
   ucp_sched_progress_cb(task->sched);
 
-  return task->ret;
+  return task->req_status;
 }
 
 static UCS_F_ALWAYS_INLINE void ucp_sched_task_recv_save_params(
         ucp_sched_task_t *task, const ucp_request_param_t *param, ucp_tag_t tag,
         ucp_tag_t tag_mask, size_t count, void *buffer,
-        ucs_status_ptr_t (*progress_cb)(ucp_sched_task_t *task))
+        ucs_status_t (*progress_cb)(ucp_sched_task_t *task))
 {
   task->recv.tag          = tag;
   task->recv.tag_mask     = tag_mask;

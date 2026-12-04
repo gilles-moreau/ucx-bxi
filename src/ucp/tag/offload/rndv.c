@@ -106,9 +106,9 @@ ucp_tag_rndv_offload_send_func(ucp_request_t                 *req,
   void    *rndv_op;
   unsigned flags = 0;
 
-  if (ucs_unlikely(ucp_request_is_offloaded(req))) {
-    req->send.state.uct_comp.comp = req->task->comp;
-    flags                         = UCT_TAG_SCHEDULE;
+  if (ucs_unlikely(req->task->comp != NULL)) {
+      req->send.state.uct_comp.comp  = req->task->comp;
+      req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
   }
 
   rndv_op = uct_ep_tag_rndv_zcopy(
