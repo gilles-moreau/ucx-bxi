@@ -772,7 +772,6 @@ ucs_status_t uct_bxi_iface_tag_recv_cancel(uct_iface_h        tl_iface,
        * sure that data is unpacked before by UCP. We also need to cancel the get
        * linked to this since data has already been copied to user data. */
       if (block->ctx->flags & UCT_TAG_SCHEDULE) {
-        uct_bxi_wrap(PtlCTCancelTriggered(comp->cth));
         /* Unarm ct to tell scheduler to manually increment counter during task 
          * completion. */
         comp->super.flags &= ~UCT_TAG_COMP_ARMED;

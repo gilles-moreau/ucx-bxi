@@ -3,7 +3,8 @@
 
 #include "ucp_sched.h"
 
-static UCS_F_ALWAYS_INLINE int ucp_sched_task_recv_is_ready(ucp_sched_task_t *task)
+static UCS_F_ALWAYS_INLINE int
+ucp_sched_task_recv_is_ready(ucp_sched_task_t *task)
 {
   return task->remaining_deps == 0;
 }
@@ -21,7 +22,8 @@ static UCS_F_ALWAYS_INLINE void ucp_sched_make_ready(ucp_sched_t      *sched,
        (UCP_SCHED_TASK_FLAG_READY | UCP_SCHED_TASK_FLAG_STARTED |
         UCP_SCHED_TASK_FLAG_COMPLETED | UCP_SCHED_TASK_FLAG_FAILED)) ||
       ((task->remaining_deps != 0) &&
-       !(task->flags & UCP_SCHED_TASK_FLAG_OFFLOADED))) {
+       (!(task->flags & UCP_SCHED_TASK_FLAG_OFFLOADED) ||
+        task->type == UCP_SCHED_TASK_TYPE_RECV))) {
     return;
   }
 

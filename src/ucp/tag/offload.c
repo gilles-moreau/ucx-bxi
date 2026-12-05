@@ -274,13 +274,15 @@ UCS_PROFILE_FUNC(ucs_status_t, ucp_tag_offload_cancel, (worker, req, mode),
 static UCS_F_ALWAYS_INLINE void
 ucp_tag_offload_set_recv_flags(ucp_worker_h worker, ucp_ep_h reply_ep, 
                                ucp_request_t *req, size_t msg_length, 
-                               unsigned *flags_p, uct_ep_h *ep_p)
+                               uct_tag_context_t *ctx)
 {
     const ucp_proto_threshold_elem_t *thresh_elem;
     ucp_proto_select_param_t          select_param;
     ucp_proto_query_attr_t            proto_attr;
-    unsigned flags = 0;
     uct_ep_h ep = NULL;
+
+    /* Init flags */
+    ctx->flags = 0;
 
     /* First, check if reply ep was provided. */
     if (reply_ep == NULL) {
@@ -311,15 +313,17 @@ ucp_tag_offload_set_recv_flags(ucp_worker_h worker, ucp_ep_h reply_ep,
              goto check_schedule;
         }
 
-        flags |= UCT_TAG_RECV_RNDV;
+        ctx->flags |= UCT_TAG_RECV_RNDV;
     }
         
 check_schedule:
     /* Third, set schedule flag. */
-    flags |= req->task != NULL ? UCT_TAG_SCHEDULE : 0;
+    if (req->task != NULL) {
+        ctx->flags |= UCT_TAG_SCHEDULE;
+        ctx->comp   = req->task->comp;
+    }
 
-    *flags_p = flags;
-    *ep_p    = ep;
+    ctx->reply_ep  = ep;
 }
 
 static UCS_F_ALWAYS_INLINE ucs_status_t
@@ -402,8 +406,7 @@ ucp_tag_offload_do_post(ucp_request_t *req)
     req->recv.uct_ctx.completed_cb    = ucp_tag_offload_completed;
     req->recv.uct_ctx.rndv_cb         = ucp_tag_offload_rndv_cb;
     ucp_tag_offload_set_recv_flags(worker, req->recv.reply_ep, req, length, 
-                                   &req->recv.uct_ctx.flags,
-                                   &req->recv.uct_ctx.reply_ep);
+                                   &req->recv.uct_ctx);
 
     status = uct_iface_tag_recv_zcopy(wiface->iface, req->recv.tag.tag,
                                       req->recv.tag.tag_mask, &iov, 1,
