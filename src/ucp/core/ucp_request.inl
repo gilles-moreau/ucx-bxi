@@ -262,8 +262,7 @@ ucp_request_complete_send(ucp_request_t *req, ucs_status_t status)
 
 static UCS_F_ALWAYS_INLINE int ucp_request_is_offloaded(ucp_request_t *req)
 {
-  return (req->flags & UCP_REQUEST_FLAG_SCHEDULED) && 
-         (req->flags & UCP_REQUEST_FLAG_OFFLOADED);
+  return (req->flags & UCP_REQUEST_FLAG_SCHEDULED) && (req->task->comp != NULL);
 }
 
 

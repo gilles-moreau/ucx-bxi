@@ -450,6 +450,7 @@ typedef enum uct_atomic_type {
 #define UCT_IFACE_FLAG_TAG_RNDV_ZCOPY   UCS_BIT(53) /**< Hardware tag matching rendezvous zcopy support */
 #define UCT_IFACE_FLAG_TAG_OFFLOAD_OP   UCS_BIT(54) /**< Hardware tag matching operation offload support */
 #define UCT_IFACE_FLAG_TAG_IMM_DATA     UCS_BIT(55) /**< Hardware tag matching with immediate data */
+#define UCT_IFACE_FLAG_TAG_RNDV_GET     UCS_BIT(56) /**< Hardware tag matching rndv get */
 
         /* Interface capability */
 #define UCT_IFACE_FLAG_INTER_NODE      UCS_BIT(57) /**< Interface is inter-node capable */
@@ -3493,8 +3494,7 @@ UCT_INLINE_API ucs_status_t uct_ep_tag_eager_zcopy(uct_ep_h ep, uct_tag_t tag,
  * @brief Get zcopy tagged-send operation.
  *
  * This routine reads data using @ref uct_zcopy_protocol_desc "zcopy"
- * tag protocol. Tag means that data is matched remotely using hardware 
- * capabilities.
+ * by completing the rendezvous protocol.
  * The input data (which has to be previously registered) in @a iov array of
  * @ref uct_iov_t structures sent to remote side ("gather output"). Buffers in
  * @a iov are processed in array order, so the function complete @a iov[0]
@@ -3504,7 +3504,6 @@ UCT_INLINE_API ucs_status_t uct_ep_tag_eager_zcopy(uct_ep_h ep, uct_tag_t tag,
  *       @a max_zcopy value in @ref uct_iface_attr.
  *
  * @param [in]  ep             Destination endpoint handle.
- * @param [in]  tag            Tag to use for the eager message.
  * @param [in]  imm            Immediate value which will be available to the
  *                             receiver.
  * @param [in]  iov            Points to an array of @ref uct_iov_t structures.
@@ -3516,6 +3515,7 @@ UCT_INLINE_API ucs_status_t uct_ep_tag_eager_zcopy(uct_ep_h ep, uct_tag_t tag,
  *                             @ref uct_iface_attr.
  * @param [in]  remote_offset  Offset wihtin the remote memory descriptor.
  * @param [in]  flags          Tag message flags, see @ref uct_msg_flags.
+ * @param [in]  ctx            Tag context used by recv, see @ref uct_tag_context_t.
  * @param [in]  comp           Completion callback which will be called when the data
  *                             is reliably received by the peer, and the buffer
  *                             can be reused or invalidated.
@@ -3526,15 +3526,15 @@ UCT_INLINE_API ucs_status_t uct_ep_tag_eager_zcopy(uct_ep_h ep, uct_tag_t tag,
  * @return UCS_INPROGRESS      - operation started, and @a comp will be used to
  *                               notify when it's completed.
  */
-UCT_INLINE_API ucs_status_t uct_ep_tag_get_zcopy(uct_ep_h ep, uct_tag_t tag,
-                                                 const uct_iov_t *iov,
-                                                 size_t iovcnt,
-                                                 uint64_t remote_offset,
-                                                 unsigned flags,
-                                                 uct_completion_t *comp)
+UCT_INLINE_API ucs_status_t uct_ep_tag_rndv_get_zcopy(uct_ep_h ep,
+                                                      const uct_iov_t *iov,
+                                                      size_t iovcnt,
+                                                      unsigned flags,
+                                                      uct_tag_context_t *ctx,
+                                                      uct_completion_t *comp)
 {
-    return ep->iface->ops.ep_tag_get_zcopy(ep, tag, iov, iovcnt, 
-                                           remote_offset, flags, comp);
+    return ep->iface->ops.ep_tag_rndv_get_zcopy(ep, iov, iovcnt, 
+                                                flags, ctx, comp);
 }
 
 /**

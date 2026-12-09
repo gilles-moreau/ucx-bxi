@@ -144,11 +144,6 @@ static ucs_status_t ucp_sched_task_recv_progress(ucp_sched_task_t *task)
                                       unpack->rdesc->length, unpack->offset,
                                       unpack->rdesc + 1);
 
-    ucs_debug("src[0]=%d, src[1]=%d, src[2]=%d",
-              ((uint32_t *)req->recv.dt_iter.type.contig.buffer)[0],
-              ((uint32_t *)req->recv.dt_iter.type.contig.buffer)[1],
-              ((uint32_t *)req->recv.dt_iter.type.contig.buffer)[2]);
-
     if (unpack->last || (status != UCS_OK)) {
       ucp_datatype_iter_cleanup(&req->recv.dt_iter, 0, UCP_DT_MASK_ALL);
 
@@ -179,7 +174,7 @@ void ucp_sched_task_rndv_add(ucp_sched_task_t *task)
 }
 
 //TODO: implementation of offloaded unpack:
-//      copy to late buffer provided by tag_recv_zcopy + trigger manually the 
+//      copy to late buffer provided by tag_recv_zcopy + trigger manually the
 //      already offloaded get. But is it necessary?
 //      For now, leave it non offloaded.
 ucs_status_t ucp_sched_task_unpack_add(ucp_sched_task_t *task, const void *data,
@@ -200,9 +195,6 @@ ucs_status_t ucp_sched_task_unpack_add(ucp_sched_task_t *task, const void *data,
   if (status != UCS_OK) {
     return status;
   }
-
-  ucs_debug("src[0]=%d, src[1]=%d, src[2]=%d", ((uint32_t *)data)[0],
-            ((uint32_t *)data)[1], ((uint32_t *)data)[2]);
 
   unpack->last   = last;
   unpack->offset = offset;
@@ -429,7 +421,8 @@ static void ucp_sched_destroy(ucp_sched_t *sched)
      * endpoints point at pooled task objects. This also makes leak checking
      * during ucs_mpool_cleanup() meaningful. */
   ucs_list_for_each (task, &sched->schedule, elem) {
-    if (task->flags & UCP_SCHED_TASK_FLAG_RELEASE_SCHED) {
+
+    if (sched->flags & UCP_SCHED_OFFLOAD_ENABLED) {
       uct_iface_sched_comp_rm(sched->worker->tm.offload.iface->iface,
                               task->comp);
     }
@@ -454,19 +447,19 @@ static void ucp_sched_destroy(ucp_sched_t *sched)
   ucs_mpool_put(sched);
 }
 
-static void ucp_sched_show_remaining(ucp_sched_t *sched)
-{
-  ucp_sched_task_t *task;
-
-  ucs_list_for_each (task, &sched->schedule, elem) {
-    if (!(task->flags & UCP_SCHED_TASK_FLAG_COMPLETED)) {
-      ucs_trace("SCHED: sched %p task %p type %s not completed.", sched, task,
-                ucp_sched_type_to_str[task->type]);
-      uct_iface_sched_comp_test(sched->worker->tm.offload.iface->iface,
-                                task->comp);
-    }
-  }
-}
+//static void ucp_sched_show_remaining(ucp_sched_t *sched)
+//{
+//  ucp_sched_task_t *task;
+//
+//  ucs_list_for_each (task, &sched->schedule, elem) {
+//    if (!(task->flags & UCP_SCHED_TASK_FLAG_COMPLETED)) {
+//      ucs_trace("SCHED: sched %p task %p type %s not completed.", sched, task,
+//                ucp_sched_type_to_str[task->type]);
+//      uct_iface_sched_comp_test(sched->worker->tm.offload.iface->iface,
+//                                task->comp);
+//    }
+//  }
+//}
 
 unsigned ucp_sched_progress_cb(void *arg)
 {
@@ -494,7 +487,7 @@ unsigned ucp_sched_progress_cb(void *arg)
     ++progressed;
   }
 
-  ucp_sched_show_remaining(sched);
+  //ucp_sched_show_remaining(sched);
 
   sched->progressing = 0;
   if (sched->closing) {

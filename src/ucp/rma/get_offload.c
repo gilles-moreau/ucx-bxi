@@ -150,7 +150,7 @@ ucp_proto_get_offload_zcopy_send_func(ucp_request_t *req,
     const ucp_proto_multi_priv_t *mpriv;
     uct_iov_t iov;
 
-    if (ucs_unlikely(req->task->comp != NULL)) {
+    if (ucs_unlikely(ucp_request_is_offloaded(req))) {
         req->send.state.uct_comp.comp = req->task->comp;
         req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
     }
@@ -206,6 +206,7 @@ ucp_proto_get_offload_zcopy_probe(const ucp_proto_init_params_t *init_params)
                                UCP_PROTO_COMMON_INIT_FLAG_RECV_ZCOPY |
                                UCP_PROTO_COMMON_INIT_FLAG_REMOTE_ACCESS |
                                UCP_PROTO_COMMON_INIT_FLAG_RESPONSE |
+                               UCP_PROTO_COMMON_INIT_FLAG_OP_OFFLOAD |
                                UCP_PROTO_COMMON_INIT_FLAG_MIN_FRAG,
         .super.exclude_map   = 0,
         .super.reg_mem_info  = ucp_proto_common_select_param_mem_info(

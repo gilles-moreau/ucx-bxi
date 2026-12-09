@@ -104,6 +104,12 @@ static UCS_F_ALWAYS_INLINE ucs_status_ptr_t ucp_tag_recv_common(
         req->recv.tag.info.length     = recv_len;
 
         if (req->task != NULL && !ucp_sched_task_recv_is_ready(req->task)) {
+            status = ucp_datatype_iter_init_unpack(worker->context, buffer, count,
+                                                   &req->recv.dt_iter, param);
+            if (status != UCS_OK) {
+              goto out_request_put;
+            }
+
             status = ucp_sched_task_unpack_add(
                     req->task, UCS_PTR_BYTE_OFFSET(rdesc + 1, hdr_len), 
                     recv_len, 0, 0, 1);
@@ -205,6 +211,11 @@ out_completed:
                                             &req->recv.tag.info);
     }
 
+    if (req->task) {
+        /* Request was not offloaded and thus counter not armed. Do it now */
+        ucp_sched_task_complete(req->task, status);
+    }
+
     if ((param->op_attr_mask & UCP_OP_ATTR_FIELD_RECV_INFO) &&
         (status == UCS_OK)) {
         *param->recv_info.tag_info = req->recv.tag.info;
@@ -216,7 +227,6 @@ out_request_put:
 }
 
 UCS_PROFILE_FUNC(ucs_status_t, ucp_tag_recv_nbr,
-
                  (worker, buffer, count, datatype, tag, tag_mask, request),
                  ucp_worker_h worker, void *buffer, size_t count,
                  ucp_datatype_t datatype, ucp_tag_t tag, ucp_tag_t tag_mask,

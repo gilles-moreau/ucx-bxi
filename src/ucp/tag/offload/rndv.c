@@ -106,7 +106,7 @@ ucp_tag_rndv_offload_send_func(ucp_request_t                 *req,
   void    *rndv_op;
   unsigned flags = 0;
 
-  if (ucs_unlikely(req->task->comp != NULL)) {
+  if (ucs_unlikely(ucp_request_is_offloaded(req))) {
       req->send.state.uct_comp.comp  = req->task->comp;
       req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
   }
@@ -144,6 +144,111 @@ ucp_proto_t ucp_tag_rndv_offload_proto = {
         .probe    = ucp_tag_rndv_offload_proto_probe,
         .query    = ucp_proto_single_query,
         .progress = {ucp_tag_rndv_offload_proto_progress},
+        .abort    = ucp_proto_request_zcopy_abort,
+        .reset    = ucp_proto_request_zcopy_id_reset};
+
+static void
+ucp_tag_rndv_get_offload_proto_probe(const ucp_proto_init_params_t *init_params)
+{
+  ucp_worker_h                   worker  = init_params->worker;
+  ucp_context_h                  context = worker->context;
+  ucp_proto_single_init_params_t params  = {
+           .super.super        = *init_params,
+           .super.latency      = 0,
+           .super.overhead     = context->config.ext.proto_overhead_rndv_offload,
+           .super.cfg_thresh   = ucp_proto_rndv_thresh(init_params),
+           .super.cfg_priority = 60,
+           .super.min_length   = 0,
+           .super.max_length   = SIZE_MAX,
+           .super.min_iov      = 0,
+           .super.min_frag_offs = UCP_PROTO_COMMON_OFFSET_INVALID,
+           .super.max_frag_offs =
+                  ucs_offsetof(uct_iface_attr_t, cap.tag.rndv.max_zcopy),
+           .super.max_iov_offs =
+                  ucs_offsetof(uct_iface_attr_t, cap.tag.rndv.max_iov),
+           .super.hdr_size   = 0,
+           .super.send_op    = UCT_EP_OP_GET_ZCOPY,
+           .super.memtype_op = UCT_EP_OP_LAST,
+           .super.flags      = UCP_PROTO_COMMON_INIT_FLAG_SEND_ZCOPY |
+                         UCP_PROTO_COMMON_INIT_FLAG_RECV_ZCOPY |
+                         UCP_PROTO_COMMON_INIT_FLAG_OP_OFFLOAD |
+                         UCP_PROTO_COMMON_INIT_FLAG_SINGLE_FRAG |
+                         UCP_PROTO_COMMON_INIT_FLAG_MIN_FRAG,
+           .super.exclude_map  = 0,
+           .super.reg_mem_info = ucp_proto_common_select_param_mem_info(
+                  init_params->select_param),
+           .lane_type    = UCP_LANE_TYPE_TAG,
+           .tl_cap_flags = UCT_IFACE_FLAG_TAG_RNDV_GET};
+
+  if (!ucp_tag_rndv_check_op_id(init_params) ||
+      (init_params->select_param->dt_class != UCP_DATATYPE_CONTIG)) {
+    return;
+  }
+
+  ucp_proto_single_probe(&params);
+}
+
+static void ucp_tag_rndv_get_offload_completion(uct_completion_t *uct_comp)
+{
+  ucp_request_t *req =
+          ucs_container_of(uct_comp, ucp_request_t, send.state.uct_comp);
+
+  ucp_datatype_iter_cleanup(&req->send.state.dt_iter, 1, UCP_DT_MASK_ALL);
+  if (req->send.rndv.rkey != NULL) {
+    ucp_proto_rndv_rkey_destroy(req);
+  }
+
+  ucp_proto_rndv_recv_complete(req);
+}
+
+static ucs_status_t
+ucp_tag_rndv_get_offload_send_func(ucp_request_t                 *req,
+                                   const ucp_proto_single_priv_t *spriv,
+                                   uct_iov_t                     *iov)
+{
+  ucs_status_t status = UCS_OK;
+  ucp_request_t *rreq = ucp_request_get_super(req);
+  unsigned flags = 0;
+
+  if (ucs_unlikely(ucp_request_is_offloaded(req))) {
+      req->send.state.uct_comp.comp  = req->task->comp;
+      req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
+  }
+
+  status = uct_ep_tag_rndv_get_zcopy(
+          ucp_ep_get_fast_lane(req->send.ep, spriv->super.lane),
+          iov, 1, flags, &rreq->recv.uct_ctx,
+          &req->send.state.uct_comp);
+
+  if (status == UCS_OK) {
+  } else if (status == UCS_INPROGRESS) {
+  } else {
+    return status;
+  }
+
+  req->flags |= UCP_REQUEST_FLAG_OFFLOADED;
+
+  return UCS_OK;
+}
+
+UCS_PROFILE_FUNC(ucs_status_t, ucp_tag_rndv_get_offload_proto_progress, (self),
+                 uct_pending_req_t *self)
+{
+  ucp_request_t *req = ucs_container_of(self, ucp_request_t, send.uct);
+
+  return ucp_proto_zcopy_single_progress(
+          req, UCT_MD_MEM_ACCESS_RMA | UCT_MD_MEM_FLAG_HIDE_ERRORS,
+          ucp_tag_rndv_get_offload_send_func, NULL, ucp_tag_rndv_get_offload_completion,
+          ucp_tag_rndv_offload_request_init);
+}
+
+ucp_proto_t ucp_tag_rndv_get_offload_proto = {
+        .name     = "tag/rndv_get/offload",
+        .desc     = "rendezvous get tag offload",
+        .flags    = 0,
+        .probe    = ucp_tag_rndv_get_offload_proto_probe,
+        .query    = ucp_proto_single_query,
+        .progress = {ucp_tag_rndv_get_offload_proto_progress},
         .abort    = ucp_proto_request_zcopy_abort,
         .reset    = ucp_proto_request_zcopy_id_reset};
 

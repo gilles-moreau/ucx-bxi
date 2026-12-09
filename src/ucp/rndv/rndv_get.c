@@ -126,6 +126,7 @@ ucp_proto_rndv_get_zcopy_probe(const ucp_proto_init_params_t *init_params)
             init_params, UCS_BIT(UCP_RNDV_MODE_GET_ZCOPY), SIZE_MAX,
             UCT_EP_OP_LAST,
             UCP_PROTO_COMMON_INIT_FLAG_SEND_ZCOPY |
+            UCP_PROTO_COMMON_INIT_FLAG_OP_OFFLOAD |
             UCP_PROTO_COMMON_INIT_FLAG_ERR_HANDLING,
             0, 0, &reg_mem_info);
 }
@@ -149,6 +150,11 @@ ucp_proto_rndv_get_zcopy_send_func(ucp_request_t *req,
     size_t offset                           = req->send.state.dt_iter.offset;
     size_t max_payload;
     uct_iov_t iov;
+
+    if (ucs_unlikely(ucp_request_is_offloaded(req))) {
+        req->send.state.uct_comp.comp = req->task->comp;
+        req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
+    }
 
     max_payload = ucp_proto_rndv_bulk_max_payload_align(req, rpriv, lpriv,
                                                         lane_shift);

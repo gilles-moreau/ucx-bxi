@@ -32,7 +32,7 @@ ucp_proto_amo_vec_progress(uct_pending_req_t *self)
   uct_rkey_t                     tl_rkey;
   uct_iov_t                      iov[1];
 
-  if (ucs_unlikely(req->task->comp != NULL)) {
+  if (ucs_unlikely(ucp_request_is_offloaded(req))) {
       req->send.state.uct_comp.comp  = req->task->comp;
       req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
   }
