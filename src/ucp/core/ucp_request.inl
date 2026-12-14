@@ -260,12 +260,6 @@ ucp_request_complete_send(ucp_request_t *req, ucs_status_t status)
     ucp_request_complete(req, send.cb, status, req->user_data);
 }
 
-static UCS_F_ALWAYS_INLINE int ucp_request_is_offloaded(ucp_request_t *req)
-{
-  return (req->flags & UCP_REQUEST_FLAG_SCHEDULED) && (req->task->comp != NULL);
-}
-
-
 static UCS_F_ALWAYS_INLINE void
 ucp_request_complete_tag_recv(ucp_request_t *req, ucs_status_t status)
 {
@@ -608,17 +602,12 @@ ucp_request_recv_data_unpack(ucp_request_t *req, const void *data,
         return ucp_request_recv_msg_truncated(req, length, offset);
     }
 
-    if (req->task != NULL && !ucp_sched_task_recv_is_ready(req->task)) {
-        status = ucp_sched_task_unpack_add(req->task, data, length, offset, 
-                                           dereg, last);
-    } else {
-        status = ucp_datatype_iter_unpack(&req->recv.dt_iter, 
-                                          req->recv.worker,
-                                          length, offset, data);
-        if (last || (status != UCS_OK)) {
-            ucp_datatype_iter_cleanup(&req->recv.dt_iter, dereg, 
-                                      UCP_DT_MASK_ALL);
-        }
+    status = ucp_datatype_iter_unpack(&req->recv.dt_iter, 
+                                      req->recv.worker,
+                                      length, offset, data);
+    if (last || (status != UCS_OK)) {
+        ucp_datatype_iter_cleanup(&req->recv.dt_iter, dereg, 
+                                  UCP_DT_MASK_ALL);
     }
 
     return status;

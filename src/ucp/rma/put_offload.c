@@ -205,11 +205,6 @@ ucp_proto_put_offload_zcopy_send_func(ucp_request_t *req,
                                               lpriv->super.rkey_index);
     uct_iov_t iov;
 
-    if (ucs_unlikely(ucp_request_is_offloaded(req))) {
-        req->send.state.uct_comp.comp = req->task->comp;
-        req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
-    }
-
     ucp_datatype_iter_next_iov(&req->send.state.dt_iter,
                                ucp_proto_multi_max_payload(req, lpriv, 0),
                                lpriv->super.md_index, UCP_DT_MASK_CONTIG_IOV,

@@ -151,11 +151,6 @@ ucp_proto_rndv_get_zcopy_send_func(ucp_request_t *req,
     size_t max_payload;
     uct_iov_t iov;
 
-    if (ucs_unlikely(ucp_request_is_offloaded(req))) {
-        req->send.state.uct_comp.comp = req->task->comp;
-        req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
-    }
-
     max_payload = ucp_proto_rndv_bulk_max_payload_align(req, rpriv, lpriv,
                                                         lane_shift);
     ucp_datatype_iter_next_iov(&req->send.state.dt_iter, max_payload,

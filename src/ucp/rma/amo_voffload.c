@@ -32,11 +32,6 @@ ucp_proto_amo_vec_progress(uct_pending_req_t *self)
   uct_rkey_t                     tl_rkey;
   uct_iov_t                      iov[1];
 
-  if (ucs_unlikely(ucp_request_is_offloaded(req))) {
-      req->send.state.uct_comp.comp  = req->task->comp;
-      req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
-  }
-
   req->send.lane = spriv->super.lane;
   uct_ep         = ucp_ep_get_fast_lane(ep, req->send.lane);
   tl_rkey = ucp_rkey_get_tl_rkey(req->send.amo.rkey, spriv->super.rkey_index);

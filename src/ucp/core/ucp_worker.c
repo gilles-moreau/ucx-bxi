@@ -2606,10 +2606,15 @@ ucs_status_t ucp_worker_create(ucp_context_h context,
         goto err_destroy_mpools;
     }
 
+    status = ucp_sched_worker_init(worker);
+    if (status != UCS_OK) {
+        goto err_conn_match_cleanup;
+    }
+
     /* Open all resources as interfaces on this worker */
     status = ucp_worker_add_resource_ifaces(worker);
     if (status != UCS_OK) {
-        goto err_conn_match_cleanup;
+        goto err_sched_cleanup;
     }
 
     /* Open all resources as connection managers on this worker */
@@ -2663,6 +2668,8 @@ err_am_cleanup:
     ucp_am_cleanup(worker);
 err_tag_match_cleanup:
     ucp_tag_match_cleanup(&worker->tm);
+err_sched_cleanup:
+    ucp_sched_worker_cleanup(worker);
 err_destroy_mpools:
     ucp_worker_destroy_mpools(worker);
 err_destroy_memtype_eps:
@@ -2926,6 +2933,7 @@ void ucp_worker_destroy(ucp_worker_h worker)
 
     ucs_vfs_obj_remove(worker);
     ucp_tag_match_cleanup(&worker->tm);
+    ucp_sched_worker_cleanup(worker);
     ucp_worker_destroy_mpools(worker);
     ucp_worker_close_cms(worker);
     ucp_worker_close_ifaces(worker);

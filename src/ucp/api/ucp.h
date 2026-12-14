@@ -3565,25 +3565,53 @@ ucs_status_ptr_t ucp_stream_recv_nbx(ucp_ep_h ep, void *buffer, size_t count,
  */
 ucs_status_ptr_t ucp_stream_recv_data_nb(ucp_ep_h ep, size_t *length);
 
+
 /**
  * @ingroup UCP_COMM
- * @brief Operation scheduler.
+ * @brief UCP scheduler create.
  *
- * An scheduler is a communication context for creating dependencies between
- * operations.
- * When an offloading scheduler is passed to a communication primitive, see 
- * @ref ??, a lookup will be performed to determine dependency through 
- * implicit data dependency checking.
+ * An scheduler is a communication context to orchestrate the execution of 
+ * a sequence of communication operation. It enforces dependencies between 
+ * operation based on an implicit data dependency policy.
+ * The scheduler is also responsible to offload operations to the transport
+ * when possible, while respecting the execution order.
  *
  * @param [in]  worker  UCP worker that is used for the offload operation.
- * @param [out] ctx     Scheduler  handle   
+ * @param [in]  key     UCP scheduler key.
+ * @param [out] sched   Scheduler handle   
  *
  * @return error code if resources might not be available for example 
  */
 ucs_status_t ucp_sched_create(ucp_worker_h  worker,
-                              ucp_sched_h  *ctx);
+                              const ucp_sched_key_t *key,
+                              ucp_sched_h  *sched);
 
-void ucp_sched_fini(ucp_sched_h ctx);
+
+/**
+ * @ingroup UCP_COMM
+ * @brief UCP scheduler commit.
+ *
+ * Commit a scheduler.
+ *
+ * @param [out] sched  Scheduler handle   
+ *
+ */
+
+ucs_status_t ucp_sched_commit(ucp_sched_h sched);
+
+
+/**
+ * @ingroup UCP_COMM
+ * @brief UCP scheduler fini.
+ *
+ * Terminate a scheduler.
+ *
+ * @param [out] sched  Scheduler handle   
+ *
+ */
+
+void ucp_sched_fini(ucp_sched_h sched);
+
 
 /**
  * @ingroup UCP_COMM

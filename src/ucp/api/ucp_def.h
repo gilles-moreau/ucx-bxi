@@ -277,6 +277,7 @@ typedef struct ucp_recv_desc             *ucp_tag_message_h;
  */
 typedef uint64_t                         ucp_datatype_t;
 
+
 /**
  * @ingroup UCP_COMM
  * @brief UCP Scheduler 
@@ -285,6 +286,23 @@ typedef uint64_t                         ucp_datatype_t;
  * operations.
  */
 typedef struct ucp_sched                *ucp_sched_h;
+
+
+/* 
+ * @ingroup UCP_COMM
+ * @brief UCP Scheduler key
+ *
+ * UCP scheduler key to identify the execution of a specific collective.
+ */
+typedef struct {
+    uint64_t team_cookie;
+    uint64_t team_epoch;
+    uint64_t scope_id;
+    uint64_t algorithm_id;
+    uint64_t shape_hash;
+    uint32_t scope;
+    uint32_t collective_type;
+} ucp_sched_key_t;
 
 
 /**

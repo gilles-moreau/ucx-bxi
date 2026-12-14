@@ -15,6 +15,7 @@
 
 #include <ucp/core/ucp_am.h>
 #include <ucp/tag/tag_match.h>
+#include <ucp/sched/ucp_sched.h>
 #include <ucs/datastruct/mpool.h>
 #include <ucs/datastruct/mpool_set.h>
 #include <ucs/datastruct/queue_types.h>
@@ -381,6 +382,13 @@ typedef struct ucp_worker {
         /* Last round timestamp */
         ucs_time_t                   last_round;
     } usage_tracker;
+
+    struct {
+        ucs_mpool_t                  mp;
+        ucp_sched_cache_t           *cache;
+        khash_t(ucp_sched_hash)      hash;
+    } sched;
+
 } ucp_worker_t;
 
 

@@ -106,11 +106,6 @@ ucp_tag_rndv_offload_send_func(ucp_request_t                 *req,
   void    *rndv_op;
   unsigned flags = 0;
 
-  if (ucs_unlikely(ucp_request_is_offloaded(req))) {
-      req->send.state.uct_comp.comp  = req->task->comp;
-      req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
-  }
-
   rndv_op = uct_ep_tag_rndv_zcopy(
           ucp_ep_get_fast_lane(req->send.ep, spriv->super.lane),
           req->send.msg_proto.tag, &rndv_hdr, sizeof(rndv_hdr), iov, 1, flags,
@@ -209,11 +204,6 @@ ucp_tag_rndv_get_offload_send_func(ucp_request_t                 *req,
   ucs_status_t status = UCS_OK;
   ucp_request_t *rreq = ucp_request_get_super(req);
   unsigned flags = 0;
-
-  if (ucs_unlikely(ucp_request_is_offloaded(req))) {
-      req->send.state.uct_comp.comp  = req->task->comp;
-      req->send.state.uct_comp.flags = UCT_TAG_SCHEDULE;
-  }
 
   status = uct_ep_tag_rndv_get_zcopy(
           ucp_ep_get_fast_lane(req->send.ep, spriv->super.lane),

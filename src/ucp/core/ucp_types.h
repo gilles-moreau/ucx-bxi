@@ -79,6 +79,7 @@ typedef struct ucp_rkey_config_key    ucp_rkey_config_key_t;
 typedef struct ucp_proto              ucp_proto_t;
 typedef struct ucp_mem_desc           ucp_mem_desc_t;
 typedef struct ucp_sched_task         ucp_sched_task_t;
+typedef struct ucp_sched_cache        ucp_sched_cache_t;
 
 
 /**
