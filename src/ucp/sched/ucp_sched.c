@@ -164,13 +164,10 @@ static ucs_status_t ucp_sched_task_recv_progress(ucp_sched_task_t *task)
 void ucp_sched_task_swap_req(ucp_sched_task_t *task, ucp_request_t *old,
                              ucp_request_t *new)
 {
-  task->req = new;
-  new->task = task;
-}
-
-void ucp_sched_task_rndv_add(ucp_sched_task_t *task)
-{
+  task->req  = new;
+  new->task  = task;
   task->rndv = 1;
+  ucs_list_add_tail(&task->sched->schedule, &task->elem);
 }
 
 //TODO: implementation of offloaded unpack:

@@ -821,9 +821,6 @@ ucs_status_t uct_bxi_ep_tag_rndv_get_zcopy(uct_ep_h tl_ep, const uct_iov_t *iov,
   op->length = uct_iov_get_length(iov);
   raddr      = uct_bxi_resolve_laddr(iov->buffer, iov->memh);
 
-  //TODO: think about adding the operation to the send queue of the endpoint.
-  //      Problem rn is that this cannot be supported without reply_ep.
-  //      Except if we put the send queue to the conn structure?
   if (flags & UCT_TAG_SCHEDULE) {
     comp               = ucs_derived_of(ctx->comp, uct_bxi_sched_comp_t);
     comp->super.flags |= UCT_TAG_COMP_ARMED;
@@ -838,6 +835,13 @@ ucs_status_t uct_bxi_ep_tag_rndv_get_zcopy(uct_ep_h tl_ep, const uct_iov_t *iov,
   if (status != UCS_OK) {
     ucs_fatal("BXI: PtlTriggeredGet request return %d", status);
   }
+
+  /* Append operation descriptor to completion queue. */
+  uct_bxi_ep_add_send_op(ep, op);
+  uct_bxi_ep_enable_flush(ep);
+  uct_bxi_conn_enable(ep->conn);
+  /* Increment rndv send counter. */
+  uct_bxi_rndv_inc_recv_cnt(iface, ep->conn);
 
 err:
   return status;

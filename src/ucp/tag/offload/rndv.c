@@ -180,7 +180,7 @@ ucp_tag_rndv_get_offload_proto_probe(const ucp_proto_init_params_t *init_params)
            .lane_type    = UCP_LANE_TYPE_TAG,
            .tl_cap_flags = UCT_IFACE_FLAG_TAG_RNDV_GET};
 
-  if (!ucp_tag_rndv_check_op_id(init_params) ||
+  if (!ucp_proto_rndv_op_check(init_params, UCP_OP_ID_RNDV_RECV, 0) ||
       (init_params->select_param->dt_class != UCP_DATATYPE_CONTIG)) {
     return;
   }

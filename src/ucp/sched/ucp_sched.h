@@ -122,7 +122,6 @@ ucs_status_t ucp_sched_task_create(ucp_sched_t *sched, ucp_request_t *req,
 ucs_status_t ucp_sched_task_unpack_add(ucp_sched_task_t *task, const void *data,
                                        size_t length, size_t offset, int dereg,
                                        int last);
-void         ucp_sched_task_rndv_add(ucp_sched_task_t *task);
 void         ucp_sched_task_swap_req(ucp_sched_task_t *task, ucp_request_t *r1,
                                      ucp_request_t *r2);
 ucs_status_t ucp_sched_task_schedule(ucp_sched_task_t *task);
