@@ -75,7 +75,7 @@ static UCS_F_ALWAYS_INLINE ucs_status_ptr_t ucp_tag_recv_common(
 #endif
 
     req->task =
-            ucp_sched_task_create_param(param, req, UCP_SCHED_TASK_TYPE_RECV,
+            ucp_sched_task_create_param(param, req, tag, UCP_SCHED_TASK_TYPE_RECV,
                                         NULL, buffer, count, param->reply_ep, {
                                           status = UCS_ERR_NO_MEMORY;
                                           goto out_request_put;
@@ -102,24 +102,6 @@ static UCS_F_ALWAYS_INLINE ucs_status_ptr_t ucp_tag_recv_common(
         recv_len                      = rdesc->length - hdr_len;
         req->recv.tag.info.sender_tag = ucp_rdesc_get_tag(rdesc);
         req->recv.tag.info.length     = recv_len;
-
-        if (req->task != NULL && !ucp_sched_task_recv_is_ready(req->task)) {
-            status = ucp_datatype_iter_init_unpack(worker->context, buffer, count,
-                                                   &req->recv.dt_iter, param);
-            if (status != UCS_OK) {
-              goto out_request_put;
-            }
-
-            status = ucp_sched_task_unpack_add(
-                    req->task, UCS_PTR_BYTE_OFFSET(rdesc + 1, hdr_len), 
-                    recv_len, 0, 0, 1);
-            if (status != UCS_OK) {
-              goto out_request_put;
-            }
-            req->flags = UCP_REQUEST_FLAG_RECV_TAG | 
-                         UCP_REQUEST_FLAG_SCHEDULED;
-            goto out_unpack_inprogress;
-        }
 
         status = ucp_datatype_iter_unpack_single(
             worker, buffer, count,
@@ -260,21 +242,6 @@ UCS_PROFILE_FUNC(ucs_status_ptr_t, ucp_tag_recv_nb,
     };
 
     return ucp_tag_recv_nbx(worker, buffer, count, tag, tag_mask, &param);
-}
-
-ucs_status_ptr_t ucp_tag_sched_recv_progress(ucp_sched_task_t *task) {
-    ucp_recv_desc_t *rdesc;
-
-    //FIXME: hack to force UCP to call user's callback if set. Indeed, receive 
-    //       has been delayed so user was returned a request and expect the 
-    //       callback to be called.
-    task->recv.param.op_attr_mask |= UCP_OP_ATTR_FLAG_NO_IMM_CMPL;
-    rdesc = ucp_tag_unexp_search(&task->sched->worker->tm, task->recv.tag, 
-                                 task->recv.tag_mask, 1, "recv_nbx");
-    return ucp_tag_recv_common(task->sched->worker, task->recv.buffer, 
-                                task->recv.count, task->recv.tag, 
-                                task->recv.tag_mask, task->req,
-                                rdesc, &task->recv.param, "recv_nbx");
 }
 
 UCS_PROFILE_FUNC(ucs_status_ptr_t, ucp_tag_recv_nbx,

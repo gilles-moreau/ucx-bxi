@@ -268,8 +268,8 @@ UCS_PROFILE_FUNC(ucs_status_ptr_t, ucp_atomic_op_nbx,
                            rkey, ucp_uct_atomic_type_table[type]);
 
         req->task = ucp_sched_task_create_param(
-                param, req, UCP_SCHED_TASK_TYPE_SEND, (void *)buffer,
-                (void *)remote_addr, count, ep, {
+                param, req, UCP_SCHED_TASK_TYPE_SEND, (ucp_tag_t)param->type,
+                (void *)buffer, NULL, count, ep, {
                   status_p = UCS_STATUS_PTR(UCS_ERR_NO_MEMORY);
                   ucp_request_put(req);
                   goto out;

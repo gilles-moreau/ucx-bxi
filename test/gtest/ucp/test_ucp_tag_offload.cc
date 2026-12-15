@@ -625,8 +625,9 @@ public:
     ucs_status_t make_sched(entity &se, ucp_sched_h *sched_p) {
         ucs_status_t status;
         ucp_sched_h sched;
+        ucp_sched_key_t key = {0};
 
-        status = ucp_sched_create(se.worker(), &sched);
+        status = ucp_sched_create(se.worker(), &key, &sched);
         if (status != UCS_OK) {
             goto err;
         }

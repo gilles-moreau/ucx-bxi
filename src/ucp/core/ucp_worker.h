@@ -15,7 +15,6 @@
 
 #include <ucp/core/ucp_am.h>
 #include <ucp/tag/tag_match.h>
-#include <ucp/sched/ucp_sched.h>
 #include <ucs/datastruct/mpool.h>
 #include <ucs/datastruct/mpool_set.h>
 #include <ucs/datastruct/queue_types.h>
@@ -271,6 +270,10 @@ struct ucp_worker_cm {
 
 UCS_PTR_MAP_TYPE(ep, 1);
 UCS_PTR_MAP_TYPE(request, 0);
+
+#define ucp_sched_hash(_ptr) kh_int64_hash_func((uintptr_t)(_ptr))
+KHASH_INIT(ucp_sched_hash, ucp_sched_h, char, 0, ucp_sched_hash,
+           kh_int64_hash_equal);
 
 
 /**

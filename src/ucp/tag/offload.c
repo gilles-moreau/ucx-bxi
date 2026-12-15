@@ -320,7 +320,6 @@ check_schedule:
     /* Third, set schedule flag. */
     if (req->task != NULL) {
         ctx->flags |= UCT_TAG_SCHEDULE;
-        ctx->comp   = req->task->comp;
     }
 
     ctx->reply_ep  = ep;

@@ -862,10 +862,7 @@ UCS_PROFILE_FUNC_VOID(ucp_proto_rndv_receive_start,
     recv_req->recv.proto_rndv_request = req;
 #endif
 
-    if (recv_req->task != NULL) {
-        ucp_sched_task_swap_req(recv_req->task, recv_req, req);
-        ucp_sched_task_progress(req->task);
-    } else {
+    if (ucs_likely(recv_req->task == NULL)) {
         UCS_PROFILE_CALL_VOID(ucp_request_send, req);
     }
 }

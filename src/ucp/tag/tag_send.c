@@ -298,7 +298,7 @@ UCS_PROFILE_FUNC(ucs_status_ptr_t, ucp_tag_send_nbx,
         req->send.msg_proto.tag = tag;
 
         req->task = ucp_sched_task_create_param(
-                param, req, UCP_SCHED_TASK_TYPE_SEND, (void *)buffer, NULL,
+                param, req, tag, UCP_SCHED_TASK_TYPE_SEND, (void *)buffer, NULL,
                 count, ep, {
                     ret = UCS_STATUS_PTR(UCS_ERR_NO_MEMORY);
                     goto out;

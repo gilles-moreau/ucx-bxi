@@ -275,8 +275,8 @@ ucs_status_ptr_t ucp_put_nbx(ucp_ep_h ep, const void *buffer, size_t count,
         req->send.rma.remote_addr = remote_addr;
 
         req->task = ucp_sched_task_create_param(
-                param, req, UCP_SCHED_TASK_TYPE_SEND, (void *)buffer,
-                (void*)remote_addr, count, ep, {
+                param, req, 0, UCP_SCHED_TASK_TYPE_SEND, (void *)buffer,
+                NULL, count, ep, {
                   ret = UCS_STATUS_PTR(UCS_ERR_NO_MEMORY);
                   ucp_request_put(req);
                   goto out_unlock;
@@ -391,7 +391,7 @@ ucs_status_ptr_t ucp_get_nbx(ucp_ep_h ep, void *buffer, size_t count,
                                     goto out_unlock;});
 
         req->task = ucp_sched_task_create_param(
-                param, req, UCP_SCHED_TASK_TYPE_SEND, (void *)remote_addr,
+                param, req, 0, UCP_SCHED_TASK_TYPE_SEND, NULL,
                 buffer, count, ep, {
                   ret = UCS_STATUS_PTR(UCS_ERR_NO_MEMORY);
                   ucp_request_put(req);

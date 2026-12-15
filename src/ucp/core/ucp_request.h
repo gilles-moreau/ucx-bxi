@@ -24,7 +24,6 @@
 #include <ucp/wireup/wireup.h>
 #include <ucp/core/ucp_am.h>
 #include <ucp/core/ucp_worker.h>
-#include <ucp/sched/ucp_sched.h>
 
 
 #define ucp_trace_req(_sreq, _message, ...) \

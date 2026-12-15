@@ -10,7 +10,6 @@
 
 #include "tag_match.inl"
 #include <ucp/tag/offload.h>
-#include <ucp/sched/ucp_sched.h>
 
 
 ucs_status_t ucp_tag_match_init(ucp_tag_match_t *tm)

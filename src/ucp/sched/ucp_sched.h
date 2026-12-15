@@ -1,5 +1,5 @@
-#ifndef UCP_SCHED_CACHED_H_
-#define UCP_SCHED_CACHED_H_
+#ifndef UCP_SCHED_H_
+#define UCP_SCHED_H_
 
 /*
  * Cached UCP collective scheduler (software-only learning/replay phase).
@@ -25,10 +25,6 @@ typedef struct ucp_sched_plan  ucp_sched_plan_t;
 typedef struct ucp_sched_task  ucp_sched_task_t;
 typedef struct ucp_sched_cache ucp_sched_cache_t;
 
-#define ucp_sched_hash(_ptr) kh_int64_hash_func((uintptr_t)(_ptr))
-KHASH_INIT(ucp_sched_hash, ucp_sched_h, char, 0, ucp_sched_hash,
-           kh_int64_hash_equal);
-
 typedef enum {
   UCP_SCHED_TASK_TYPE_SEND,
   UCP_SCHED_TASK_TYPE_RECV
@@ -43,10 +39,8 @@ typedef enum {
  */
 typedef struct {
   ucp_sched_task_type_t type;
-  uint32_t              peer_slot;
-  uint32_t              tag_slot;
+  ucp_tag_t             tag;
   size_t                length;
-  uint64_t              flags;
 } ucp_sched_op_desc_t;
 
 /* Immutable operation in cached DAG. Successors are stored in plan->succ[]
@@ -103,6 +97,8 @@ enum {
   UCP_SCHED_TASK_FLAG_FAILED     = UCS_BIT(4)
 };
 
+typedef ucs_status_t (*ucp_sched_task_progress_func_t)(ucp_sched_task_t *task);
+
 /* Invocation state: NEVER persisted in a plan or in the cache. */
 struct ucp_sched_task {
   ucp_sched_t                   *sched;
@@ -116,6 +112,7 @@ struct ucp_sched_task {
   ucs_status_t                   status;
   ucs_list_link_t                elem;
   ucs_list_link_t                ready_elem;
+  ucp_sched_task_progress_func_t progress;
 };
 
 /* An invocation binds requests to a cached plan. */
@@ -157,10 +154,9 @@ ucs_status_t ucp_sched_cache_cleanup(ucp_sched_cache_t *cache);
  * the caller provides its own synchronization semantics.
  */
 ucs_status_t ucp_sched_task_create(ucp_sched_h sched, ucp_request_t *req,
-                                   const ucp_sched_op_desc_t *desc,
-                                   const void *in, void *out, ucp_ep_h ep,
-                                   ucp_sched_task_progress_func_t progress,
-                                   ucp_sched_task_t             **task_p);
+                                   ucp_tag_t tag, ucp_sched_task_type_t type,
+                                   const void *in, void *out, size_t length,
+                                   ucp_ep_h ep, ucp_sched_task_t **task_p);
 ucs_status_t ucp_sched_task_schedule(ucp_sched_task_t *task);
 /* Roll back an invocation that has not been committed/started. Detaches
  * requests but does NOT complete or free those requests. */
@@ -174,8 +170,8 @@ unsigned     ucp_sched_progress_cb(void *arg);
 /* Snapshot the immutable graph (after commit or on a cache hit). */
 ucs_status_t ucp_sched_dump_dot(ucp_sched_h sched, const char *path);
 
-#define ucp_sched_task_create_param(_param, _req, _type, _in, _out, _count,    \
-                                    _ep, _failed)                              \
+#define ucp_sched_task_create_param(_param, _req, _tag, _type, _in, _out,      \
+                                    _count, _ep, _failed)                      \
   ({                                                                           \
     ucp_sched_task_t *__task = NULL;                                           \
     size_t            __size;                                                  \
@@ -183,8 +179,8 @@ ucs_status_t ucp_sched_dump_dot(ucp_sched_h sched, const char *path);
     if ((_param)->op_attr_mask & UCP_OP_ATTR_FIELD_SCHED) {                    \
       ucs_assert((_param)->datatype == UCP_DATATYPE_CONTIG);                   \
       __size   = ucp_contig_dt_length((_param)->datatype, _count);             \
-      __status = ucp_sched_task_create((_param)->sched, _req, _type, _in,      \
-                                       _out, __size, _ep, &(__task));          \
+      __status = ucp_sched_task_create((_param)->sched, _req, _tag, _type,     \
+                                       _in, _out, __size, _ep, &(__task));     \
                                                                                \
       if (__status != UCS_OK) {                                                \
         _failed;                                                               \

@@ -32,12 +32,9 @@ static int ucp_sched_key_equal(const ucp_sched_key_t *a,
          (a->collective_type == b->collective_type);
 }
 
-static int ucp_sched_desc_equal(const ucp_sched_op_desc_t *a,
-                                const ucp_sched_op_desc_t *b)
+static int ucp_sched_desc_equal(ucp_sched_op_desc_t *a, ucp_sched_op_desc_t *b)
 {
-  return (a->type == b->type) && (a->peer_slot == b->peer_slot) &&
-         (a->tag_slot == b->tag_slot) && (a->length == b->length) &&
-         (a->flags == b->flags);
+  return a->tag == b->tag;
 }
 
 static void ucp_sched_plan_destroy(ucp_sched_plan_t *plan)
@@ -457,17 +454,20 @@ static ucs_status_t ucp_sched_reserve_task_slots(ucp_sched_t *sched,
 }
 
 ucs_status_t ucp_sched_task_create(ucp_sched_h sched, ucp_request_t *req,
-                                   const ucp_sched_op_desc_t *desc,
-                                   const void *in, void *out, ucp_ep_h ep,
-                                   ucp_sched_task_t             **task_p)
+                                   ucp_tag_t tag, ucp_sched_task_type_t type,
+                                   const void *in, void *out, size_t length,
+                                   ucp_ep_h ep, ucp_sched_task_t **task_p)
 {
-  ucp_sched_task_t *task;
-  ucs_status_t      status;
-  size_t            id;
+  ucp_sched_task_t   *task;
+  ucs_status_t        status;
+  size_t              id;
+  ucp_sched_op_desc_t desc = {
+          .length = length,
+          .tag    = tag,
+          .type   = type,
+  };
 
-  if (sched->committed || sched->failed || !desc || !req || !task_p ||
-      (desc->type > UCP_SCHED_TASK_TYPE_RECV) ||
-      ((desc->type == UCP_SCHED_TASK_TYPE_RECV))) {
+  if (sched->committed || sched->failed || !req || !task_p) {
     return UCS_ERR_INVALID_PARAM;
   }
   id = sched->count;
@@ -476,7 +476,7 @@ ucs_status_t ucp_sched_task_create(ucp_sched_h sched, ucp_request_t *req,
   }
   if (!sched->learning) {
     if ((id >= sched->plan->num_ops) ||
-        !ucp_sched_desc_equal(desc, &sched->plan->ops[id].desc)) {
+        !ucp_sched_desc_equal(&desc, &sched->plan->ops[id].desc)) {
       sched->failed = 1; /* A mismatched cache key must never replay. */
       return UCS_ERR_INVALID_PARAM;
     }
@@ -503,10 +503,11 @@ ucs_status_t ucp_sched_task_create(ucp_sched_h sched, ucp_request_t *req,
   task->in       = in;
   task->out      = out;
   task->status   = UCS_INPROGRESS;
+  task->progress = ucp_sched_send_progress;
   if (sched->learning) {
     ucp_sched_op_t *op = &sched->plan->ops[id];
     memset(op, 0, sizeof(*op));
-    op->desc = *desc;
+    op->desc = desc;
     ++sched->plan->num_ops;
   }
   sched->tasks_by_id[id] = task;
@@ -813,11 +814,9 @@ ucs_status_t ucp_sched_dump_dot(ucp_sched_h sched, const char *path)
   }
   fprintf(f, "digraph schedule {\n  rankdir=LR;\n  node [shape=box];\n");
   for (i = 0; i < p->num_ops; ++i) {
-    fprintf(f,
-            "  n%zu [label=\"#%zu %s\\n%zu bytes, peer=%u\\n",
-            i, i,
+    fprintf(f, "  n%zu [label=\"#%zu %s\\n%zu bytes\\n", i, i,
             p->ops[i].desc.type == UCP_SCHED_TASK_TYPE_SEND ? "send" : "recv",
-            p->ops[i].desc.length, p->ops[i].desc.peer_slot,
+            p->ops[i].desc.length);
   }
   if (p->sealed) {
     for (i = 0; i < p->num_ops; ++i) {
